@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Local working notes
+PLAN.md
+HANDOVER.md
+CLAUDE.md

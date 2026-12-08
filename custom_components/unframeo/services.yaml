@@ -1,0 +1,26 @@
+send:
+  fields:
+    frame:
+      selector:
+        device:
+          integration: unframeo
+    file:
+      example: /media/photos/beach.jpg
+      selector:
+        text:
+    url:
+      example: https://example.com/photo.jpg
+      selector:
+        text:
+          type: url
+    camera_entity_id:
+      selector:
+        entity:
+          domain: camera
+    caption:
+      selector:
+        text:
+    fit:
+      default: false
+      selector:
+        boolean:

@@ -1,0 +1,25 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "reachable": {
+        "default": "mdi:image-frame"
+      }
+    },
+    "sensor": {
+      "last_sent": {
+        "default": "mdi:image-move"
+      },
+      "reached_over": {
+        "default": "mdi:lan-connect",
+        "state": {
+          "relay": "mdi:cloud-outline"
+        }
+      }
+    }
+  },
+  "services": {
+    "send": {
+      "service": "mdi:image-move"
+    }
+  }
+}

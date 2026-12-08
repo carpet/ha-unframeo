@@ -1,0 +1,91 @@
+{
+  "config": {
+    "flow_title": "{addon}",
+    "step": {
+      "user": {
+        "title": "Connect to the unframeo app",
+        "description": "The token is on the app's page, under API token.",
+        "data": {
+          "url": "App URL",
+          "token": "API token"
+        }
+      },
+      "hassio_confirm": {
+        "title": "Frameo (unframeo)",
+        "description": "Connect Home Assistant to the {addon} app?"
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the app. Check that it is running.",
+      "invalid_auth": "The app refused the token.",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "already_configured": "This app is already set up.",
+      "cannot_connect": "Cannot reach the app. Check that it is running."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "info_interval": "Minutes between frame checks"
+        },
+        "data_description": {
+          "info_interval": "How often to ask each frame whether it is reachable. Each check connects to the frame."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "reachable": {
+        "name": "Reachable"
+      }
+    },
+    "sensor": {
+      "last_sent": {
+        "name": "Last sent"
+      },
+      "reached_over": {
+        "name": "Reached over",
+        "state": {
+          "local": "Local network",
+          "relay": "Frameo relay"
+        }
+      }
+    }
+  },
+  "services": {
+    "send": {
+      "name": "Send photo",
+      "description": "Sends one photo to a Frameo frame: a file, a URL or a camera snapshot.",
+      "fields": {
+        "frame": {
+          "name": "Frame",
+          "description": "The frame to send to. Leave empty for the app's default frame."
+        },
+        "file": {
+          "name": "File",
+          "description": "A file Home Assistant may read (see allowlist_external_dirs)."
+        },
+        "url": {
+          "name": "URL",
+          "description": "An image to download and send."
+        },
+        "camera_entity_id": {
+          "name": "Camera",
+          "description": "A camera to take a snapshot from."
+        },
+        "caption": {
+          "name": "Caption",
+          "description": "Text shown with the photo."
+        },
+        "fit": {
+          "name": "Fit",
+          "description": "Show the whole photo instead of filling the screen."
+        }
+      }
+    }
+  }
+}

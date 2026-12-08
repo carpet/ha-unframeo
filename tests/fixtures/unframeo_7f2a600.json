@@ -1,0 +1,129 @@
+{
+  "_comment": "Output built from unframeo's format strings and error messages at commit 7f2a6007a523052630f75352ab913cad4fa21c21. Each entry names its source line. Values (names, addresses, ids) are synthetic. Real output captured on a frame goes in golden/.",
+  "pair_ok": {
+    "source": "cmd/unframeo/main.go:302, 621-623",
+    "exit": 0,
+    "stdout": "Paired with frame1.\nIts address is 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, saved in /data/unframeo/config.json.\nThe frame will show this client as \"root@unframeo\"; \"unframeo name <name>\" changes that.\n",
+    "stderr": "unframeo: created a new identity at /data/unframeo/config.json\n"
+  },
+  "pair_bad_grid_code": {
+    "source": "cmd/unframeo/main.go:149, 610",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: the grid did not recognise that code: check it is current, since codes expire\n"
+  },
+  "pair_code_not_accepted": {
+    "source": "cmd/unframeo/main.go:149, 613",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: that code was not accepted: check the digits and try again\n"
+  },
+  "name_ok": {
+    "source": "cmd/unframeo/main.go:680",
+    "exit": 0,
+    "stdout": "This client is now \"Home Assistant\" to every frame, saved in /data/unframeo/config.json.\n",
+    "stderr": ""
+  },
+  "forget_ok": {
+    "source": "cmd/unframeo/main.go:1180",
+    "exit": 0,
+    "stdout": "Forgot frame1. The frame still lists this client until it is removed there too.\n",
+    "stderr": ""
+  },
+  "info_local": {
+    "source": "cmd/unframeo/main.go:416, 698-709",
+    "exit": 0,
+    "stdout": "frame1\n  Reached     over the local network at 192.168.1.50:41234\n  Name        Kitchen\n  Placement   Kitchen shelf\n  Screen      1280 by 800\n  May view    false\n  May manage  false\n  Max video   1280 by 720\n",
+    "stderr": ""
+  },
+  "info_relay_minimal": {
+    "source": "cmd/unframeo/main.go:448, 698-709 (no Placement, no Max video)",
+    "exit": 0,
+    "stdout": "frame1\n  Reached     over the relay\n  Name        Kitchen\n  Screen      1280 by 800\n  May view    true\n  May manage  false\n",
+    "stderr": ""
+  },
+  "send_ok": {
+    "source": "cmd/unframeo/main.go:744",
+    "exit": 0,
+    "stdout": "Sent /tmp/unframeo-upload/photo.jpg to frame1 as 1765190400123.\n",
+    "stderr": ""
+  },
+  "send_ok_no_id": {
+    "source": "synthetic: exit 0 without a Sent line, to guard against format drift",
+    "exit": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "send_failed_frame": {
+    "source": "cmd/unframeo/main.go:742; internal/frameo/errors.go (FAILED_SENDING_MEDIA_ITEM)",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: sending /tmp/unframeo-upload/photo.jpg: frameo: the frame refused the photo: the frame could not send the photo\n"
+  },
+  "not_authorised": {
+    "source": "internal/frameo/errors.go:24, 33",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the request: this client is not authorised\n"
+  },
+  "no_config": {
+    "source": "internal/config/config.go:112",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: config: no configuration at /data/unframeo/config.json; run \"unframeo pair <code>\" to create one\n"
+  },
+  "no_frame_paired": {
+    "source": "internal/config/config.go:312",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: no frame is paired yet: run \"unframeo pair\" with the code the frame is showing\n"
+  },
+  "no_default_frame": {
+    "source": "internal/config/config.go:314",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: no default frame is set: name one of [frame1 frame2]\n"
+  },
+  "did_not_answer": {
+    "source": "cmd/unframeo/main.go:435",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frame \"frame1\" did not answer: it may be switched off or off the network\n"
+  },
+  "not_reached_locally": {
+    "source": "cmd/unframeo/main.go:418",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frame \"frame1\" could not be reached on the local network: no answer to mDNS\n"
+  },
+  "refused": {
+    "source": "cmd/unframeo/main.go:438",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frame \"frame1\" refused the connection: the pairing may have been removed on the frame\n"
+  },
+  "deadline": {
+    "source": "context.DeadlineExceeded via -timeout (main.go:215) or the acknowledgement wait (internal/frameo/client.go:220)",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: sending /tmp/unframeo-upload/photo.jpg: context deadline exceeded\n"
+  },
+  "unknown_failure": {
+    "source": "internal/frameo/errors.go (SERVER_ERROR)",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the request: the frame reported an error of its own\n"
+  },
+  "discover_none": {
+    "source": "cmd/unframeo/main.go:569",
+    "exit": 0,
+    "stdout": "No frame answered on this network within 2s.\n",
+    "stderr": ""
+  },
+  "discover_found": {
+    "source": "cmd/unframeo/main.go:577-579",
+    "exit": 0,
+    "stdout": "192.168.1.50:41234\n  Advertised  0123456789abcdef\n  Paired as   frame1\n",
+    "stderr": ""
+  }
+}

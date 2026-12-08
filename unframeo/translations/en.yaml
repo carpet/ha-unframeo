@@ -1,0 +1,14 @@
+configuration:
+  client_name:
+    name: Sender name
+    description: The name the frame shows for photos sent from Home Assistant.
+  network:
+    name: Network
+    description: >-
+      auto finds the frame on the local network and falls back to Frameo's
+      relay; local never uses the relay; relay always does.
+  discover_seconds:
+    name: Local search time
+    description: Seconds to look for the frame on the local network.
+  log_level:
+    name: Log level

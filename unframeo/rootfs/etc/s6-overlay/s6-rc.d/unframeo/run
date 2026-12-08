@@ -1,0 +1,5 @@
+#!/usr/bin/with-contenv bashio
+# shellcheck shell=bash
+bashio::log.info "Starting unframeo app"
+mkdir -p /data/unframeo
+exec python3 -m unframeo_app

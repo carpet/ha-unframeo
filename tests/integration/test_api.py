@@ -1,0 +1,133 @@
+"""Tests for the app API client (no Home Assistant needed)."""
+
+from __future__ import annotations
+
+from aiohttp import ClientSession
+from conftest import INSTANCE_ID, TOKEN, FakeApp, error
+import pytest
+
+from custom_components.unframeo.api import (
+    INFO_TIMEOUT,
+    SEND_TIMEOUT,
+    CannotConnect,
+    InvalidAuth,
+    UnframeoApi,
+    UnframeoApiError,
+)
+
+
+def test_timeouts_cover_the_app_side() -> None:
+    # Lock wait + command timeout + kill margin + 20 s.
+    assert SEND_TIMEOUT == 120 + 600 + 30 + 20
+    assert INFO_TIMEOUT == 120 + 60 + 30 + 20
+
+
+async def test_status(fake_app: FakeApp) -> None:
+    async with ClientSession() as session:
+        status = await UnframeoApi(session, fake_app.url, TOKEN).status()
+    assert status["instance_id"] == INSTANCE_ID
+
+
+async def test_bad_token(fake_app: FakeApp) -> None:
+    async with ClientSession() as session:
+        with pytest.raises(InvalidAuth):
+            await UnframeoApi(session, fake_app.url, "wrong").status()
+
+
+async def test_cannot_connect(socket_enabled: None) -> None:
+    async with ClientSession() as session:
+        with pytest.raises(CannotConnect):
+            await UnframeoApi(session, "http://127.0.0.1:9", TOKEN).status()
+
+
+async def test_url_with_trailing_slash(fake_app: FakeApp) -> None:
+    async with ClientSession() as session:
+        api = UnframeoApi(session, fake_app.url + "/", TOKEN)
+        assert (await api.status())["instance_id"] == INSTANCE_ID
+
+
+async def test_info_passes_frame(fake_app: FakeApp) -> None:
+    async with ClientSession() as session:
+        info = await UnframeoApi(session, fake_app.url, TOKEN).info("frame1")
+    assert info["reached_over"] == "local"
+    assert fake_app.info_calls == ["frame1"]
+
+
+async def test_info_does_not_retry_busy(fake_app: FakeApp) -> None:
+    fake_app.info_errors = [error("busy", 503, retry_after=0)]
+    async with ClientSession() as session:
+        with pytest.raises(UnframeoApiError) as err:
+            await UnframeoApi(session, fake_app.url, TOKEN).info()
+    assert err.value.code == "busy"
+    assert len(fake_app.info_calls) == 1
+
+
+async def test_send_multipart(fake_app: FakeApp) -> None:
+    async with ClientSession() as session:
+        result = await UnframeoApi(session, fake_app.url, TOKEN).send(
+            b"\xff\xd8\xffdata",
+            filename="holiday.jpg",
+            content_type="image/jpeg",
+            taken_ms=1700000000000,
+            caption="Beach",
+            fit=True,
+            frame="frame1",
+        )
+    assert result == {"id": 1765190400123, "frame": "frame1"}
+    (upload,) = fake_app.uploads
+    assert upload.data == b"\xff\xd8\xffdata"
+    assert upload.filename == "holiday.jpg"
+    assert upload.content_type == "image/jpeg"
+    assert upload.fields == {
+        "taken": "1700000000000",
+        "caption": "Beach",
+        "fit": "true",
+        "frame": "frame1",
+    }
+
+
+async def test_send_omits_unset_fields(fake_app: FakeApp) -> None:
+    async with ClientSession() as session:
+        await UnframeoApi(session, fake_app.url, TOKEN).send(
+            b"x", filename="a.jpg", content_type="image/jpeg"
+        )
+    (upload,) = fake_app.uploads
+    assert upload.fields == {}
+
+
+async def test_send_retries_once_on_busy(fake_app: FakeApp) -> None:
+    fake_app.send_errors = [error("busy", 503, retry_after=0)]
+    async with ClientSession() as session:
+        result = await UnframeoApi(session, fake_app.url, TOKEN).send(
+            b"x", filename="a.jpg", content_type="image/jpeg"
+        )
+    assert result["id"] == 1765190400123
+    assert len(fake_app.uploads) == 2
+    assert fake_app.uploads[1].data == b"x"
+
+
+async def test_send_busy_twice_fails(fake_app: FakeApp) -> None:
+    fake_app.send_errors = [error("busy", 503, retry_after=0) for _ in range(2)]
+    async with ClientSession() as session:
+        with pytest.raises(UnframeoApiError) as err:
+            await UnframeoApi(session, fake_app.url, TOKEN).send(
+                b"x", filename="a.jpg", content_type="image/jpeg"
+            )
+    assert err.value.code == "busy"
+    assert len(fake_app.uploads) == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("unreachable", 504), ("not_paired", 409), ("failed", 502)],
+)
+async def test_send_error_codes(fake_app: FakeApp, code: str, status: int) -> None:
+    fake_app.send_errors = [error(code, status)]
+    async with ClientSession() as session:
+        with pytest.raises(UnframeoApiError) as err:
+            await UnframeoApi(session, fake_app.url, TOKEN).send(
+                b"x", filename="a.jpg", content_type="image/jpeg"
+            )
+    assert err.value.code == code
+    assert str(err.value) == f"synthetic {code}"
+    assert len(fake_app.uploads) == 1

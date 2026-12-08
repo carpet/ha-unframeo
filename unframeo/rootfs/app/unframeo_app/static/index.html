@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frameo</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 40rem; padding: 1rem; line-height: 1.4; }
+  section { border: 1px solid #8884; border-radius: 8px; padding: 0.75rem 1rem; margin: 0 0 1rem; }
+  h1 { font-size: 1.4rem; }
+  h2 { font-size: 1.1rem; margin: 0 0 0.5rem; }
+  label { display: block; margin: 0.4rem 0; }
+  input { font: inherit; padding: 0.3rem; width: 100%; box-sizing: border-box; }
+  button { font: inherit; padding: 0.35rem 0.9rem; margin: 0.4rem 0.4rem 0 0; cursor: pointer; }
+  ul { padding-left: 1.2rem; }
+  code, pre { font-family: ui-monospace, monospace; word-break: break-all; white-space: pre-wrap; }
+  .muted { opacity: 0.7; font-size: 0.9rem; }
+  .error { color: #c62828; }
+  .ok { color: #2e7d32; }
+</style>
+</head>
+<body>
+<h1>Frameo</h1>
+<p id="message" role="status"></p>
+
+<section>
+  <h2>Frames</h2>
+  <ul id="frames"><li class="muted">Loading…</li></ul>
+  <p class="muted">Sender name on the frame: <span id="client-name">not set</span></p>
+</section>
+
+<section>
+  <h2>Pair a frame</h2>
+  <p class="muted">On the frame, open Settings, then "Pair with friends", and enter the code it shows.</p>
+  <form id="pair-form">
+    <label>Code <input id="pair-code" inputmode="numeric" autocomplete="off" required></label>
+    <label>Name for this frame (optional) <input id="pair-name" autocomplete="off"></label>
+    <button type="submit">Pair</button>
+  </form>
+</section>
+
+<section>
+  <h2>Sender name</h2>
+  <p class="muted">The app's <code>client_name</code> option is applied again when the app starts.</p>
+  <form id="name-form">
+    <label>Name <input id="name-input" autocomplete="off" required></label>
+    <button type="submit">Save</button>
+  </form>
+</section>
+
+<section>
+  <h2>API token</h2>
+  <p class="muted">Only needed to add the integration by hand. Keep it private.</p>
+  <button id="token-show" type="button">Show token</button>
+  <button id="token-copy" type="button" hidden>Copy</button>
+  <pre id="token" hidden></pre>
+</section>
+
+<section>
+  <h2>Diagnostics</h2>
+  <button id="discover" type="button">Find frames on the network</button>
+  <pre id="discover-output"></pre>
+</section>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+function say(text, ok) {
+  const el = $("message");
+  el.textContent = text;
+  el.className = ok ? "ok" : "error";
+}
+
+async function call(path, options) {
+  const resp = await fetch(path, options);
+  let body = {};
+  try { body = await resp.json(); } catch (e) { /* not JSON */ }
+  if (!resp.ok) throw new Error(body.error || ("Request failed: " + resp.status));
+  return body;
+}
+
+function post(path, data) {
+  return call(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data || {}),
+  });
+}
+
+async function refresh() {
+  try {
+    const status = await call("api/status");
+    const list = $("frames");
+    list.replaceChildren();
+    if (!status.frames.length) {
+      const li = document.createElement("li");
+      li.className = "muted";
+      li.textContent = "No frame is paired yet.";
+      list.append(li);
+    }
+    for (const frame of status.frames) {
+      const li = document.createElement("li");
+      li.textContent = frame.name + (frame.name === status.default_frame ? " (default) " : " ");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Forget";
+      btn.addEventListener("click", () => forgetFrame(frame.name));
+      li.append(btn);
+      list.append(li);
+    }
+    $("client-name").textContent = status.client_name || "not set";
+  } catch (e) {
+    say(e.message, false);
+  }
+}
+
+async function forgetFrame(frame) {
+  if (!confirm("Forget " + frame + "? You will have to pair it again to send to it.")) return;
+  try {
+    const result = await post("api/forget", { frame });
+    say("Forgot " + result.forgotten + ". " + result.note, true);
+  } catch (e) {
+    say(e.message, false);
+  }
+  refresh();
+}
+
+$("pair-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const data = { code: $("pair-code").value.trim() };
+  const name = $("pair-name").value.trim();
+  if (name) data.name = name;
+  say("Pairing…", true);
+  try {
+    const result = await post("api/pair", data);
+    say("Paired with " + result.frame + ".", true);
+    $("pair-code").value = "";
+  } catch (e) {
+    say(e.message, false);
+  }
+  refresh();
+});
+
+$("name-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    const result = await post("api/name", { name: $("name-input").value.trim() });
+    say("The frame will show this client as " + result.client_name + ".", true);
+  } catch (e) {
+    say(e.message, false);
+  }
+  refresh();
+});
+
+$("token-show").addEventListener("click", async () => {
+  try {
+    const result = await call("api/token");
+    $("token").textContent = result.token;
+    $("token").hidden = false;
+    $("token-copy").hidden = false;
+  } catch (e) {
+    say(e.message, false);
+  }
+});
+
+$("token-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("token").textContent);
+    say("Token copied.", true);
+  } catch (e) {
+    say("Copy failed: select the token and copy it by hand.", false);
+  }
+});
+
+$("discover").addEventListener("click", async () => {
+  $("discover-output").textContent = "Looking…";
+  try {
+    const result = await post("api/discover");
+    $("discover-output").textContent = result.output;
+  } catch (e) {
+    $("discover-output").textContent = "";
+    say(e.message, false);
+  }
+});
+
+refresh();
+</script>
+</body>
+</html>

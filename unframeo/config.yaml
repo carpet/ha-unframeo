@@ -1,0 +1,32 @@
+name: Frameo (unframeo)
+version: "0.1.0"
+slug: unframeo
+description: Send photos to a Frameo frame from Home Assistant, using unframeo
+url: https://github.com/carpet/ha-unframeo
+image: ghcr.io/carpet/{arch}-ha-unframeo
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: auto
+# Host networking lets unframeo find the frame over mDNS and send to it
+# directly. The API binds only to loopback and the Supervisor bridge.
+host_network: true
+ingress: true
+ingress_port: 8766
+panel_icon: mdi:image-frame
+panel_title: Frameo
+hassio_api: true
+discovery:
+  - unframeo
+options:
+  client_name: Home Assistant
+  network: auto
+  discover_seconds: 2
+  log_level: info
+schema:
+  client_name: str
+  network: list(auto|local|relay)
+  discover_seconds: int(1,30)
+  log_level: list(debug|info|warning|error)

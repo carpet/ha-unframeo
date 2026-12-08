@@ -9,7 +9,6 @@ arch:
   - aarch64
 init: false
 startup: services
-boot: auto
 # Host networking lets unframeo find the frame over mDNS and send to it
 # directly. The API binds only to loopback and the Supervisor bridge.
 host_network: true

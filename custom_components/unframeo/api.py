@@ -10,13 +10,13 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, FormData
 
 _LOGGER = logging.getLogger(__name__)
 
-# The app waits up to 120 s for its lock, runs the command with its own
-# timeout, and kills it 30 s after that. 20 s more covers the HTTP round trip.
-LOCK_WAIT = 120
+# The app waits for its lock (120 s for a send, 5 s for an info poll), runs
+# the command with its own timeout, and kills it 30 s after that. 20 s more
+# covers the HTTP round trip. These mirror the app's Timeouts.
 KILL_MARGIN = 30
 SLACK = 20
-SEND_TIMEOUT = LOCK_WAIT + 600 + KILL_MARGIN + SLACK
-INFO_TIMEOUT = LOCK_WAIT + 60 + KILL_MARGIN + SLACK
+SEND_TIMEOUT = 120 + 600 + KILL_MARGIN + SLACK
+INFO_TIMEOUT = 5 + 60 + KILL_MARGIN + SLACK
 STATUS_TIMEOUT = 30
 MAX_RETRY_AFTER = 30
 

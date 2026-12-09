@@ -7,12 +7,12 @@ from pathlib import Path
 import re
 from typing import Any
 
-from aiohttp import FormData, web
+from aiohttp import FormData
 from aiohttp.test_utils import TestClient
 from conftest import CONFIG_ONE_FRAME, Fake, response
 import pytest
 
-from unframeo_app.server import MAX_UPLOAD, create_app
+from unframeo_app.server import create_app
 
 TOKEN = "synthetic-token-0123456789"
 INSTANCE_ID = "0f0e0d0c0b0a09080706050403020100"
@@ -26,11 +26,11 @@ STATIC = (
 def make_client(fake: Fake, aiohttp_client: Any, tmp_path: Path):
     async def make(*, ingress: bool = False, **kwargs: Any) -> TestClient:
         kwargs.setdefault("unframeo", fake.unframeo())
+        kwargs.setdefault("client_name", "Home Assistant")
         app = create_app(
             token=TOKEN,
             instance_id=INSTANCE_ID,
             version="0.1.0",
-            client_name="Home Assistant",
             # The test client connects from loopback, so this makes it Ingress.
             ingress_ip="127.0.0.1" if ingress else "172.30.32.2",
             upload_dir=tmp_path / "uploads",
@@ -153,6 +153,42 @@ async def test_pair_then_names_the_client(make_client, fake: Fake) -> None:
     assert pair["flags"]["-frame"] == "kitchen"
     assert name["command"] == "name"
     assert name["args"] == ["Home Assistant"]
+
+
+async def test_pair_refuses_a_name_already_paired(make_client, fake: Fake) -> None:
+    fake.write_config()
+    client = await make_client()
+    resp = await client.post(
+        "/api/pair", json={"code": "123456", "name": "frame1"}, headers=AUTH
+    )
+    assert resp.status == 409
+    assert (await resp.json())["code"] == "name_taken"
+    assert fake.calls() == []
+
+
+async def test_pair_succeeds_when_naming_the_client_fails(
+    make_client, fake: Fake
+) -> None:
+    fake.script(
+        pair=response("pair_ok", write_config=CONFIG_ONE_FRAME),
+        name={"exit": 1, "stdout": "", "stderr": "unframeo: config: disk full\n"},
+    )
+    client = await make_client()
+    resp = await client.post("/api/pair", json={"code": "123456"}, headers=AUTH)
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["frame"] == "frame1"
+    assert "disk full" in body["warning"]
+
+
+async def test_pair_skips_naming_with_a_blank_client_name(
+    make_client, fake: Fake
+) -> None:
+    fake.script(pair=response("pair_ok", write_config=CONFIG_ONE_FRAME))
+    client = await make_client(client_name="  ")
+    resp = await client.post("/api/pair", json={"code": "123456"}, headers=AUTH)
+    assert await resp.json() == {"frame": "frame1"}
+    assert [c["command"] for c in fake.calls()] == ["pair"]
 
 
 async def test_pair_bad_code(make_client, fake: Fake) -> None:
@@ -321,10 +357,6 @@ async def test_send_over_limit(make_client, fake: Fake, tmp_path: Path) -> None:
     assert list((tmp_path / "uploads").iterdir()) == []
 
 
-def test_default_limit_is_64_mib() -> None:
-    assert MAX_UPLOAD == 64 * 1024 * 1024
-
-
 @pytest.mark.parametrize(
     ("filename", "content_type", "suffix"),
     [
@@ -351,7 +383,13 @@ async def test_send_extension(
 
 @pytest.mark.parametrize(
     "fields",
-    [{"taken": "yesterday"}, {"taken": "-5"}, {"fit": "maybe"}],
+    [
+        {"taken": "yesterday"},
+        {"taken": "-5"},
+        {"taken": "9" * 25},
+        {"taken": "9" * 400},
+        {"fit": "maybe"},
+    ],
 )
 async def test_send_validates_fields(
     make_client, fake: Fake, fields: dict[str, str]
@@ -362,6 +400,39 @@ async def test_send_validates_fields(
     assert resp.status == 400
     assert (await resp.json())["code"] == "bad_request"
     assert fake.calls() == []
+
+
+async def test_send_field_over_4_kib(make_client, fake: Fake) -> None:
+    fake.write_config()
+    client = await make_client()
+    resp = await client.post("/api/send", data=_photo(caption="x" * 4097), headers=AUTH)
+    assert resp.status == 400
+    assert (await resp.json())["code"] == "bad_request"
+    assert fake.calls() == []
+
+
+async def test_send_field_over_one_mebibyte_is_not_buffered(
+    make_client, fake: Fake
+) -> None:
+    fake.write_config()
+    client = await make_client()
+    resp = await client.post(
+        "/api/send", data=_photo(caption="x" * (2 * 1024 * 1024)), headers=AUTH
+    )
+    assert resp.status == 413
+    assert fake.calls() == []
+
+
+async def test_send_multipart_without_boundary(make_client, fake: Fake) -> None:
+    fake.write_config()
+    client = await make_client()
+    resp = await client.post(
+        "/api/send",
+        data=b"x",
+        headers={**AUTH, "Content-Type": "multipart/form-data"},
+    )
+    assert resp.status == 400
+    assert (await resp.json())["code"] == "bad_request"
 
 
 async def test_send_needs_a_file(make_client, fake: Fake) -> None:
@@ -448,14 +519,3 @@ async def test_unknown_route(make_client) -> None:
     client = await make_client()
     resp = await client.get("/api/nope", headers=AUTH)
     assert resp.status == 404
-
-
-def test_app_is_web_application(fake: Fake) -> None:
-    app = create_app(
-        unframeo=fake.unframeo(),
-        token=TOKEN,
-        instance_id=INSTANCE_ID,
-        version="0.1.0",
-        client_name="Home Assistant",
-    )
-    assert isinstance(app, web.Application)

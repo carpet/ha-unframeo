@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+import sys
+
 from aiohttp import ClientSession
-from conftest import INSTANCE_ID, TOKEN, FakeApp, error
+from conftest import INSTANCE_ID, PHOTO_ID, TOKEN, FakeApp, error
 import pytest
 
 from custom_components.unframeo.api import (
@@ -16,10 +20,21 @@ from custom_components.unframeo.api import (
 )
 
 
-def test_timeouts_cover_the_app_side() -> None:
-    # Lock wait + command timeout + kill margin + 20 s.
-    assert SEND_TIMEOUT == 120 + 600 + 30 + 20
-    assert INFO_TIMEOUT == 120 + 60 + 30 + 20
+def _app_timeouts():
+    """The app's Timeouts, loaded from its source (stdlib only)."""
+    path = Path(__file__).parents[2] / "unframeo/rootfs/app/unframeo_app/cli.py"
+    spec = importlib.util.spec_from_file_location("unframeo_app_cli", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses need the module registered
+    spec.loader.exec_module(module)
+    return module.Timeouts()
+
+
+def test_timeouts_outlast_the_app() -> None:
+    t = _app_timeouts()
+    assert t.user_lock_wait + t.send + t.kill_margin < SEND_TIMEOUT
+    assert t.poll_lock_wait + t.info + t.kill_margin < INFO_TIMEOUT
 
 
 async def test_status(fake_app: FakeApp) -> None:
@@ -73,7 +88,7 @@ async def test_send_multipart(fake_app: FakeApp) -> None:
             fit=True,
             frame="frame1",
         )
-    assert result == {"id": 1765190400123, "frame": "frame1"}
+    assert result == {"id": PHOTO_ID, "frame": "frame1"}
     (upload,) = fake_app.uploads
     assert upload.data == b"\xff\xd8\xffdata"
     assert upload.filename == "holiday.jpg"
@@ -101,7 +116,7 @@ async def test_send_retries_once_on_busy(fake_app: FakeApp) -> None:
         result = await UnframeoApi(session, fake_app.url, TOKEN).send(
             b"x", filename="a.jpg", content_type="image/jpeg"
         )
-    assert result["id"] == 1765190400123
+    assert result["id"] == PHOTO_ID
     assert len(fake_app.uploads) == 2
     assert fake_app.uploads[1].data == b"x"
 

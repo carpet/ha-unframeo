@@ -74,6 +74,11 @@ def test_parse_sent() -> None:
     )
 
 
+def test_parse_sent_frame_name_with_to() -> None:
+    text = "Sent /tmp/unframeo-upload/send-ab12/photo.jpg to Hall to landing as 42.\n"
+    assert parse_sent(text) == SendResult(id=42, frame="Hall to landing")
+
+
 def test_parse_sent_without_line() -> None:
     assert parse_sent("") is None
     assert parse_sent("Sent something odd\n") is None

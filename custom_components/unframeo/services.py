@@ -24,6 +24,7 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 import voluptuous as vol
+from yarl import URL
 
 from .api import UnframeoApiError
 from .const import (
@@ -50,7 +51,9 @@ SEND_SCHEMA = vol.All(
     vol.Schema(
         {
             vol.Optional(ATTR_FRAME): cv.string,
-            vol.Exclusive(ATTR_FILE, "source", msg=ONE_SOURCE): cv.string,
+            vol.Exclusive(ATTR_FILE, "source", msg=ONE_SOURCE): vol.All(
+                cv.string, vol.Length(min=1, msg="file must not be empty")
+            ),
             vol.Exclusive(ATTR_URL, "source", msg=ONE_SOURCE): cv.url,
             vol.Exclusive(ATTR_CAMERA, "source", msg=ONE_SOURCE): cv.entity_id,
             vol.Optional(ATTR_CAPTION): cv.string,
@@ -90,6 +93,22 @@ def _picture_type(content_type: str | None) -> str | None:
         return None
     mt = content_type.split(";", 1)[0].strip().lower()
     return mt or None
+
+
+def _not_a_picture(media_type: str | None) -> bool:
+    """Whether a declared or guessed type rules out a picture. No type, or a
+    generic binary one, leaves it to the content."""
+    return media_type is not None and not (
+        media_type.startswith("image/") or media_type == "application/octet-stream"
+    )
+
+
+def _safe_url(url: str) -> str:
+    """The URL without credentials, query or fragment, for messages and logs."""
+    try:
+        return str(URL(url).with_user(None).with_query(None).with_fragment(None))
+    except ValueError:
+        return "the URL"
 
 
 @callback
@@ -142,6 +161,8 @@ def _read_file(hass: HomeAssistant, path: str) -> tuple[bytes, int]:
         raise ServiceValidationError(
             f"{path} is not in allowlist_external_dirs, so it cannot be sent"
         )
+    if _not_a_picture(guessed := mimetypes.guess_type(path)[0]):
+        raise ServiceValidationError(f"{path} is not a picture ({guessed})")
     p = Path(path)
     if not p.is_file():
         raise ServiceValidationError(f"{path} is not a file")
@@ -150,35 +171,46 @@ def _read_file(hass: HomeAssistant, path: str) -> tuple[bytes, int]:
         raise ServiceValidationError(f"{path} is larger than {MAX_BYTES} bytes")
     if st.st_size == 0:
         raise ServiceValidationError(f"{path} is empty")
-    return p.read_bytes(), int(st.st_mtime * 1000)
+    data = p.read_bytes()
+    if _looks_like_text(data[:SNIFF_BYTES]):
+        raise ServiceValidationError(f"{path} is not a picture: it looks like text")
+    return data, int(st.st_mtime * 1000)
 
 
 async def _fetch_url(hass: HomeAssistant, url: str) -> tuple[bytes, str, int | None]:
     session = async_get_clientsession(hass)
+    shown = _safe_url(url)
     try:
         async with session.get(url, timeout=ClientTimeout(total=URL_TIMEOUT)) as resp:
             if resp.status >= 400:
-                raise HomeAssistantError(f"{url} answered HTTP {resp.status}")
+                raise HomeAssistantError(f"{shown} answered HTTP {resp.status}")
             declared = _picture_type(resp.headers.get("Content-Type"))
-            if declared and declared.startswith("text/"):
-                raise HomeAssistantError(f"{url} is not a picture ({declared})")
+            if _not_a_picture(declared):
+                raise HomeAssistantError(f"{shown} is not a picture ({declared})")
             body = bytearray()
             async for chunk in resp.content.iter_chunked(256 * 1024):
                 body.extend(chunk)
                 if len(body) > MAX_BYTES:
-                    raise HomeAssistantError(f"{url} is larger than {MAX_BYTES} bytes")
+                    raise HomeAssistantError(
+                        f"{shown} is larger than {MAX_BYTES} bytes"
+                    )
             taken = None
             if last_modified := resp.headers.get("Last-Modified"):
                 try:
                     taken = int(parsedate_to_datetime(last_modified).timestamp() * 1000)
                 except (TypeError, ValueError):
                     taken = None
-    except (ClientError, TimeoutError) as err:
-        raise HomeAssistantError(f"Could not fetch {url}: {err}") from err
+    except TimeoutError as err:
+        raise HomeAssistantError(f"Could not fetch {shown}: timed out") from err
+    except ClientError as err:
+        # aiohttp's messages can include the full URL, so only the kind is shown.
+        raise HomeAssistantError(
+            f"Could not fetch {shown}: {type(err).__name__}"
+        ) from err
     if not body:
-        raise HomeAssistantError(f"{url} returned nothing")
+        raise HomeAssistantError(f"{shown} returned nothing")
     if _looks_like_text(bytes(body[:SNIFF_BYTES])):
-        raise HomeAssistantError(f"{url} is not a picture: it looks like text")
+        raise HomeAssistantError(f"{shown} is not a picture: it looks like text")
     content_type = (
         declared if declared and declared.startswith("image/") else None
     ) or "application/octet-stream"
@@ -189,11 +221,13 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
     entry, frame = _target(hass, call.data.get(ATTR_FRAME))
     taken: int | None = None
 
-    if path := call.data.get(ATTR_FILE):
+    if ATTR_FILE in call.data:
+        path = call.data[ATTR_FILE]
         data, taken = await hass.async_add_executor_job(_read_file, hass, path)
         filename = Path(path).name
         content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    elif url := call.data.get(ATTR_URL):
+    elif ATTR_URL in call.data:
+        url = call.data[ATTR_URL]
         data, content_type, taken = await _fetch_url(hass, url)
         filename = PurePosixPath(urlparse(url).path).name or "photo"
     else:

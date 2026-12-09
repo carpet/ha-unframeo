@@ -45,6 +45,18 @@ async def test_user_step(hass: HomeAssistant, fake_app: FakeApp) -> None:
     assert result["result"].unique_id == INSTANCE_ID
 
 
+async def test_user_step_not_the_app(hass: HomeAssistant, fake_app: FakeApp) -> None:
+    fake_app.status = {"something": "else"}
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_URL: fake_app.url, CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unknown"}
+
+
 async def test_user_step_bad_token(hass: HomeAssistant, fake_app: FakeApp) -> None:
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}

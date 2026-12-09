@@ -58,15 +58,20 @@ class UnframeoConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected answer from the app")
                 errors["base"] = "unknown"
             else:
-                await self.async_set_unique_id(status["instance_id"])
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(
-                    title=TITLE,
-                    data={
-                        CONF_URL: user_input[CONF_URL],
-                        CONF_TOKEN: user_input[CONF_TOKEN],
-                    },
-                )
+                instance_id = status.get("instance_id")
+                if not isinstance(instance_id, str) or not instance_id:
+                    _LOGGER.error("%s is not the unframeo app", user_input[CONF_URL])
+                    errors["base"] = "unknown"
+                else:
+                    await self.async_set_unique_id(instance_id)
+                    self._abort_if_unique_id_configured()
+                    return self.async_create_entry(
+                        title=TITLE,
+                        data={
+                            CONF_URL: user_input[CONF_URL],
+                            CONF_TOKEN: user_input[CONF_TOKEN],
+                        },
+                    )
         schema = vol.Schema(
             {
                 vol.Required(

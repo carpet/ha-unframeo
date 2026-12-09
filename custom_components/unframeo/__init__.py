@@ -34,8 +34,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     status = StatusCoordinator(hass, entry, api)
     await status.async_config_entry_first_refresh()
     info = InfoCoordinator(hass, entry, api, status)
-    await info.async_config_entry_first_refresh()
     entry.runtime_data = UnframeoData(api=api, status=status, info=info)
+    # Asking each frame can take a minute or more if one is off, so it runs
+    # in the background rather than holding up Home Assistant's start.
+    entry.async_create_background_task(
+        hass, info.async_refresh(), f"{DOMAIN} first info poll"
+    )
 
     @callback
     def frames_changed() -> None:

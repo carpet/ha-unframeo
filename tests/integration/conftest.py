@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,6 +18,7 @@ from custom_components.unframeo.const import CONF_TOKEN, CONF_URL, DOMAIN
 TOKEN = "synthetic-token-abcdef"
 INSTANCE_ID = "0f0e0d0c0b0a09080706050403020100"
 PEER_ID = "0123456789abcdef"
+PHOTO_ID = 1765190400123
 
 INFO_LOCAL = {
     "frame": "frame1",
@@ -77,6 +79,8 @@ class FakeApp:
     send_errors: list[web.Response] = field(default_factory=list)
     uploads: list[Upload] = field(default_factory=list)
     info_calls: list[str | None] = field(default_factory=list)
+    # When set, info requests wait for it before answering.
+    info_gate: asyncio.Event | None = None
     # Extra routes for URL sending, path -> handler.
     files: dict[str, Any] = field(default_factory=dict)
     server: TestServer | None = None
@@ -98,6 +102,8 @@ class FakeApp:
         if not self._authorised(request):
             return error("unauthorised", 401)
         self.info_calls.append(request.query.get("frame"))
+        if self.info_gate is not None:
+            await self.info_gate.wait()
         if self.info_errors:
             return self.info_errors.pop(0)
         return web.json_response(self.info)
@@ -120,7 +126,7 @@ class FakeApp:
         if self.send_errors:
             return self.send_errors.pop(0)
         return web.json_response(
-            {"id": 1765190400123, "frame": fields.get("frame") or "frame1"}
+            {"id": PHOTO_ID, "frame": fields.get("frame") or "frame1"}
         )
 
     async def handle_file(self, request: web.Request) -> web.StreamResponse:
@@ -164,5 +170,5 @@ def entry(fake_app: FakeApp) -> MockConfigEntry:
 async def setup(hass: HomeAssistant, entry: MockConfigEntry) -> MockConfigEntry:
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry

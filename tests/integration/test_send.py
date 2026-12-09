@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from aiohttp import web
-from conftest import PEER_ID, FakeApp, error
+from conftest import PEER_ID, PHOTO_ID, FakeApp, error
 from homeassistant.components.camera import Image
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -50,7 +50,7 @@ async def test_send_file(
         {"file": str(photo), "caption": "Beach", "fit": True},
         return_response=True,
     )
-    assert response == {"id": 1765190400123}
+    assert response == {"id": PHOTO_ID}
     (upload,) = fake_app.uploads
     assert upload.data == JPEG
     assert upload.filename == "beach.jpg"
@@ -92,6 +92,34 @@ async def test_send_file_too_large(
         pytest.raises(ServiceValidationError),
     ):
         await _send(hass, {"file": str(photo)})
+    assert fake_app.uploads == []
+
+
+async def test_send_file_blank(
+    hass: HomeAssistant, setup: MockConfigEntry, fake_app: FakeApp
+) -> None:
+    with pytest.raises(vol.Invalid, match="file must not be empty"):
+        await _send(hass, {"file": ""})
+    assert fake_app.uploads == []
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [("notes.txt", JPEG), ("clip.mp4", JPEG), ("beach.jpg", b"just some text\n")],
+)
+async def test_send_file_not_a_picture(
+    hass: HomeAssistant,
+    setup: MockConfigEntry,
+    fake_app: FakeApp,
+    tmp_path: Path,
+    name: str,
+    content: bytes,
+) -> None:
+    path = tmp_path / name
+    path.write_bytes(content)
+    hass.config.allowlist_external_dirs = {str(tmp_path)}
+    with pytest.raises(ServiceValidationError, match="not a picture"):
+        await _send(hass, {"file": str(path)})
     assert fake_app.uploads == []
 
 
@@ -145,6 +173,40 @@ async def test_send_url_text_body_refused(
     with pytest.raises(HomeAssistantError, match="not a picture"):
         await _send(hass, {"url": url})
     assert fake_app.uploads == []
+
+
+async def test_send_url_video_refused(
+    hass: HomeAssistant, setup: MockConfigEntry, fake_app: FakeApp
+) -> None:
+    url = _serve(fake_app, "clip", JPEG, **{"Content-Type": "video/mp4"})
+    with pytest.raises(HomeAssistantError, match="not a picture"):
+        await _send(hass, {"url": url})
+    assert fake_app.uploads == []
+
+
+async def test_send_url_errors_hide_credentials(
+    hass: HomeAssistant, setup: MockConfigEntry, fake_app: FakeApp
+) -> None:
+    async def gone(request: web.Request) -> web.Response:
+        return web.Response(status=404)
+
+    fake_app.files["gone"] = gone
+    url = fake_app.url.replace("://", "://user:hunter2@") + "/files/gone?token=s3cret"
+    with pytest.raises(HomeAssistantError) as err:
+        await _send(hass, {"url": url})
+    assert "404" in str(err.value)
+    assert "hunter2" not in str(err.value)
+    assert "s3cret" not in str(err.value)
+    assert "user@" not in str(err.value)
+
+
+async def test_send_url_connection_error_hides_credentials(
+    hass: HomeAssistant, setup: MockConfigEntry, socket_enabled: None
+) -> None:
+    with pytest.raises(HomeAssistantError) as err:
+        await _send(hass, {"url": "http://user:hunter2@127.0.0.1:9/a.jpg?token=s3cret"})
+    assert "hunter2" not in str(err.value)
+    assert "s3cret" not in str(err.value)
 
 
 async def test_send_url_too_large(

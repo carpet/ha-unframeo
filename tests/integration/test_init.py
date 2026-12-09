@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from aiohttp import web
 from conftest import PEER_ID, FakeApp, error, status_body
 from homeassistant.config_entries import ConfigEntryState
@@ -144,6 +146,20 @@ async def test_unload(hass: HomeAssistant, setup: MockConfigEntry) -> None:
     assert await hass.config_entries.async_unload(setup.entry_id)
     await hass.async_block_till_done()
     assert setup.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_setup_does_not_wait_for_the_frames(
+    hass: HomeAssistant, entry: MockConfigEntry, fake_app: FakeApp
+) -> None:
+    fake_app.info_gate = asyncio.Event()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(REACHABLE).state == STATE_UNKNOWN
+    fake_app.info_gate.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(REACHABLE).state == STATE_ON
 
 
 async def test_setup_retries_when_app_is_down(

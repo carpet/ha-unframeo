@@ -34,7 +34,9 @@ _ERROR_CODES: tuple[tuple[str, str], ...] = (
     ("config: no configuration at", "not_paired"),
 )
 
-_SENT = re.compile(r"^Sent .+ to (?P<frame>.+) as (?P<id>\d+)\.$", re.MULTILINE)
+# The sent path is the app's own upload path, which has no spaces, so a frame
+# name containing " to " is not split at the wrong place.
+_SENT = re.compile(r"^Sent \S+ to (?P<frame>.+) as (?P<id>\d+)\.$", re.MULTILINE)
 _PAIRED = re.compile(r"^Paired with (?P<frame>.+)\.$", re.MULTILINE)
 _INFO_LINE = re.compile(r"^  (?P<key>[A-Z][a-z]+(?: [a-z]+)?) +(?P<value>.*)$")
 _SIZE = re.compile(r"^(\d+) by (\d+)$")

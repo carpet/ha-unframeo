@@ -135,7 +135,7 @@ $("pair-form").addEventListener("submit", async (ev) => {
   say("Pairing…", true);
   try {
     const result = await post("api/pair", data);
-    say("Paired with " + result.frame + ".", true);
+    say("Paired with " + result.frame + "." + (result.warning ? " Note: " + result.warning + "." : ""), true);
     $("pair-code").value = "";
   } catch (e) {
     say(e.message, false);

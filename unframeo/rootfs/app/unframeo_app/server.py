@@ -19,6 +19,8 @@ _LOGGER = logging.getLogger(__name__)
 
 MAX_UPLOAD = 64 * 1024 * 1024
 MAX_FIELD = 4096
+# 9999-12-31T23:59:59.999Z: later values overflow time_t on some platforms.
+MAX_TAKEN_MS = 253_402_300_799_999
 RETRY_AFTER = 5
 INGRESS_IP = "172.30.32.2"
 STATIC = Path(__file__).parent / "static"
@@ -43,6 +45,7 @@ STATUS_FOR_CODE = {
     "not_authorised": 403,
     "ingress_only": 403,
     "not_paired": 409,
+    "name_taken": 409,
     "unpaired_on_frame": 409,
     "too_large": 413,
     "busy": 503,
@@ -144,9 +147,28 @@ async def pair(request: web.Request) -> web.Response:
     name = _string(body, "name", required=False)
     unframeo = request.app[UNFRAMEO]
     assert code is not None
+    # unframeo files a pairing under the name given, replacing any other frame
+    # already saved under it.
+    if name is not None and any(
+        f["name"] == name for f in unframeo.read_config()["frames"]
+    ):
+        raise ApiError(
+            "name_taken",
+            f"a frame named {name} is already paired: forget it first, "
+            "or choose another name",
+        )
     frame = await unframeo.pair(code, name=name)
-    await unframeo.set_name(request.app[SETTINGS]["client_name"])
-    return web.json_response({"frame": frame})
+    result: dict[str, Any] = {"frame": frame}
+    # The pairing is saved by now, so a failed rename must not report it as
+    # failed: the code has been used and cannot be tried again.
+    client_name = request.app[SETTINGS]["client_name"].strip()
+    if client_name:
+        try:
+            await unframeo.set_name(client_name)
+        except UnframeoError as err:
+            _LOGGER.warning("Paired, but could not set the sender name: %s", err)
+            result["warning"] = f"paired, but the sender name was not set: {err}"
+    return web.json_response(result)
 
 
 async def forget(request: web.Request) -> web.Response:
@@ -209,6 +231,8 @@ def _taken(value: str | None) -> float | None:
         raise ApiError("bad_request", "taken must be epoch milliseconds") from None
     if ms < 0:
         raise ApiError("bad_request", "taken must not be negative")
+    if ms > MAX_TAKEN_MS:
+        raise ApiError("bad_request", "taken is too far in the future")
     return ms / 1000
 
 
@@ -240,7 +264,10 @@ async def send(request: web.Request) -> web.Response:
         fields: dict[str, str] = {}
         path: Path | None = None
         size = 0
-        reader = await request.multipart()
+        try:
+            reader = await request.multipart()
+        except ValueError as err:
+            raise ApiError("bad_request", f"malformed upload: {err}") from None
         while (part := await reader.next()) is not None:
             if not isinstance(part, BodyPartReader):
                 raise ApiError("bad_request", "nested multipart is not supported")
@@ -259,6 +286,8 @@ async def send(request: web.Request) -> web.Response:
                             )
                         out.write(chunk)
             elif part.name in ("taken", "caption", "fit", "frame"):
+                # aiohttp stops reading a part at client_max_size (1 MiB) and
+                # answers 413, so a huge field cannot exhaust memory.
                 raw = await part.read(decode=True)
                 if len(raw) > MAX_FIELD:
                     raise ApiError("bad_request", f"{part.name} is too long")

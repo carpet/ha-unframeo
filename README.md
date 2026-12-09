@@ -27,7 +27,7 @@ it.
 1. Add this repository to the app store: **Settings > Apps > App store**, the
    menu, **Repositories**, then `https://github.com/carpet/ha-unframeo`.
 2. Install **Frameo (unframeo)** and start it.
-3. Add this repository to HACS as a custom repository of type
+3. Add this repository to the Marketplace as a custom repository of type
    **Integration**, then install **Frameo (unframeo)** and restart Home
    Assistant.
 4. Home Assistant offers the integration under **Settings > Devices &
@@ -45,8 +45,9 @@ One device per paired frame, with:
 | `sensor.<frame>_last_sent` | When Home Assistant last sent it a photo |
 | `sensor.<frame>_reached_over` | Diagnostic: `local` (directly) or `relay` (through Frameo's servers) |
 
-The frame is checked once an hour by default (integration options). Each check
-connects to the frame. A send also updates "reachable" and "last sent".
+The frame is checked when Home Assistant starts, then once an hour by default
+(integration options). Each check connects to the frame. A send also updates
+"reachable" and "last sent".
 
 ## Action: `unframeo.send`
 
@@ -56,13 +57,14 @@ Give exactly one of `file`, `url` or `camera_entity_id`.
 |---|---|
 | `frame` | Optional frame device. Defaults to the app's default frame. |
 | `file` | A path Home Assistant may read: it must be under `allowlist_external_dirs`. The file's modified time is sent as the capture date. |
-| `url` | Downloaded by Home Assistant. Text responses are refused. `Last-Modified` is sent as the capture date. |
+| `url` | Downloaded by Home Assistant. `Last-Modified` is sent as the capture date. Credentials and query strings are left out of error messages. |
 | `camera_entity_id` | A snapshot from the camera, dated now. |
 | `caption` | Optional text shown with the photo. |
 | `fit` | Show the whole photo instead of filling the screen. |
 
-Photos are limited to 64 MiB. Only pictures can be sent, not videos. The action
-returns `{id}`, the frame's id for the photo.
+Photos are limited to 64 MiB. Only pictures can be sent, not videos: a file or
+URL whose name or declared type is not a picture is refused, as is anything
+that looks like text. The action returns `{id}`, the frame's id for the photo.
 
 ```yaml
 action: unframeo.send

@@ -24,15 +24,24 @@ it.
 
 ## Install
 
-1. Add this repository to the app store: **Settings > Apps > App store**, the
-   menu, **Repositories**, then `https://github.com/carpet/ha-unframeo`.
+1. Add the app repository:
+
+   [![Open your Home Assistant instance and add this app repository.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fcarpet%2Fha-unframeo)
+
+   Or by hand: **Settings > Apps > App store**, the menu, **Repositories**,
+   then `https://github.com/carpet/ha-unframeo`.
 2. Install **Frameo (unframeo)** and start it.
-3. Add this repository to the Marketplace as a custom repository of type
-   **Integration**, then install **Frameo (unframeo)** and restart Home
+3. Open the integration in the Marketplace:
+
+   [![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=carpet&repository=ha-unframeo&category=integration)
+
+   Or by hand: add this repository to the Marketplace as a custom repository
+   of type **Integration**.
+4. Install **Frameo (unframeo)** from the Marketplace and restart Home
    Assistant.
-4. Home Assistant offers the integration under **Settings > Devices &
+5. Home Assistant offers the integration under **Settings > Devices &
    services**. Select **Add**.
-5. Open the app's page from the sidebar and pair the frame with the code it
+6. Open the app's page from the sidebar and pair the frame with the code it
    shows under "Pair with friends".
 
 ## Entities

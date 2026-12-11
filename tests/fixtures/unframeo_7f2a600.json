@@ -125,5 +125,76 @@
     "exit": 0,
     "stdout": "192.168.1.50:41234\n  Advertised  0123456789abcdef\n  Paired as   frame1\n",
     "stderr": ""
+  },
+  "delete_ok": {
+    "source": "cmd/unframeo/main.go:1152 (n is the number of ids passed, not a count the frame confirmed)",
+    "exit": 0,
+    "stdout": "Removed 2 item(s) from frame1.\n",
+    "stderr": ""
+  },
+  "delete_missing_permission": {
+    "source": "internal/frameo/media.go:617 + errors.go:24, 41 + main.go:229-232 (hintAtPermission adds the indented line)",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the deletion: this pairing may not do that; approve the client on the frame itself\n  ask for it with \"unframeo permission view\" or \"unframeo permission manage\", and approve it on the frame\n"
+  },
+  "delete_missing_photo": {
+    "source": "internal/frameo/media.go:617 + errors.go:24, 43 (whether a real frame sends this for a missing id is unknown: step 0)",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the deletion: the frame has no photo with that id\n"
+  },
+  "delete_declined": {
+    "source": "internal/frameo/media.go:617 + errors.go:24, 49",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the deletion: the frame declined\n"
+  },
+  "delete_ack_timeout": {
+    "source": "internal/frameo/client.go:220 via awaitAck (media.go:127-149, 617)",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: waiting for the deletion to be confirmed: context deadline exceeded\n"
+  },
+  "permission_already": {
+    "source": "cmd/unframeo/main.go:650; types.go:118-123 (Permission.String)",
+    "exit": 0,
+    "stdout": "frame1 already lets this client manage photos.\n",
+    "stderr": ""
+  },
+  "permission_granted": {
+    "source": "cmd/unframeo/main.go:653, 662; the Asked line comes first and Granted only after the tap",
+    "exit": 0,
+    "stdout_before": "Asked frame1 for permission to manage photos. Approve it on the frame; waiting up to 2m0s.\n",
+    "stdout": "Granted.\n",
+    "stderr": ""
+  },
+  "permission_not_approved": {
+    "source": "cmd/unframeo/main.go:653, 656-658",
+    "exit": 1,
+    "stdout_before": "Asked frame1 for permission to manage photos. Approve it on the frame; waiting up to 2m0s.\n",
+    "stdout": "",
+    "stderr": "unframeo: nobody approved the request within 2m0s; run it again with someone at the frame, or a longer -timeout\n"
+  },
+  "permission_denied_declined": {
+    "source": "internal/frameo/client.go:321 + errors.go:24, 49 (a Deny's real code is unknown: step 0)",
+    "exit": 1,
+    "stdout_before": "Asked frame1 for permission to manage photos. Approve it on the frame; waiting up to 2m0s.\n",
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the request to manage photos: the frame declined\n"
+  },
+  "permission_denied_missing_permission": {
+    "source": "internal/frameo/client.go:321 + errors.go:24, 41 + main.go:229-232",
+    "exit": 1,
+    "stdout_before": "Asked frame1 for permission to manage photos. Approve it on the frame; waiting up to 2m0s.\n",
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the request to manage photos: this pairing may not do that; approve the client on the frame itself\n  ask for it with \"unframeo permission view\" or \"unframeo permission manage\", and approve it on the frame\n"
+  },
+  "permission_denied_unauthorized": {
+    "source": "internal/frameo/client.go:321 + errors.go:24, 33",
+    "exit": 1,
+    "stdout_before": "Asked frame1 for permission to manage photos. Approve it on the frame; waiting up to 2m0s.\n",
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the request to manage photos: this client is not authorised\n"
   }
 }

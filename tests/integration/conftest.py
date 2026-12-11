@@ -33,17 +33,23 @@ INFO_LOCAL = {
 }
 
 
-def status_body(frames: list[str] | None = None) -> dict[str, Any]:
+def status_body(
+    frames: list[str] | None = None,
+    *,
+    version: str = "0.1.0",
+    may_manage: bool | None = None,
+) -> dict[str, Any]:
     names = ["frame1"] if frames is None else frames
     return {
         "instance_id": INSTANCE_ID,
-        "version": "0.1.0",
+        "version": version,
         "paired": bool(names),
         "frames": [
             {
                 "name": n,
                 "peer_id": PEER_ID if n == "frame1" else f"{n}-peer",
                 "paired_at": "2026-12-08T10:00:00Z",
+                "may_manage": may_manage,
             }
             for n in names
         ],
@@ -78,6 +84,13 @@ class FakeApp:
     info_errors: list[web.Response] = field(default_factory=list)
     send_errors: list[web.Response] = field(default_factory=list)
     uploads: list[Upload] = field(default_factory=list)
+    # Each send returns PHOTO_ID, PHOTO_ID + 1, ... in order.
+    sent_count: int = 0
+    # When set, send requests wait for it before answering.
+    send_gate: asyncio.Event | None = None
+    # Delete: request bodies received, and queued error responses.
+    deletes: list[dict[str, Any]] = field(default_factory=list)
+    delete_errors: list[web.Response] = field(default_factory=list)
     info_calls: list[str | None] = field(default_factory=list)
     # When set, info requests wait for it before answering.
     info_gate: asyncio.Event | None = None
@@ -123,11 +136,30 @@ class FakeApp:
             else:
                 fields[part.name or ""] = (await part.read()).decode()
         self.uploads.append(Upload(fields, data, filename, content_type))
+        if self.send_gate is not None:
+            await self.send_gate.wait()
         if self.send_errors:
             return self.send_errors.pop(0)
+        photo_id = PHOTO_ID + self.sent_count
+        self.sent_count += 1
         return web.json_response(
-            {"id": PHOTO_ID, "frame": fields.get("frame") or "frame1"}
+            {"id": photo_id, "frame": fields.get("frame") or "frame1"}
         )
+
+    async def handle_delete(self, request: web.Request) -> web.Response:
+        if not self._authorised(request):
+            return error("unauthorised", 401)
+        body = await request.json()
+        self.deletes.append(body)
+        if self.delete_errors:
+            return self.delete_errors.pop(0)
+        return web.json_response(
+            {"requested": len(body["ids"]), "frame": body.get("frame") or "frame1"}
+        )
+
+    def deleted_ids(self) -> list[int]:
+        """Every id asked for, in order, across all delete calls."""
+        return [i for body in self.deletes for i in body["ids"]]
 
     async def handle_file(self, request: web.Request) -> web.StreamResponse:
         return await self.files[request.match_info["name"]](request)
@@ -137,6 +169,7 @@ class FakeApp:
         app.router.add_get("/api/status", self.handle_status)
         app.router.add_get("/api/info", self.handle_info)
         app.router.add_post("/api/send", self.handle_send)
+        app.router.add_post("/api/delete", self.handle_delete)
         app.router.add_get("/files/{name}", self.handle_file)
         return app
 

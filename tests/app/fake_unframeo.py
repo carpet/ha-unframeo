@@ -5,8 +5,9 @@ It parses argv the way unframeo's flag package does (flags first, then the
 command), logs what it was called with, and replays a scripted response.
 
 FAKE_UNFRAMEO_SCENARIO points at a JSON file mapping a command name (or
-"default") to a response: {stdout, stderr, stdout_hex, stderr_hex, exit, sleep,
-write_config}. FAKE_UNFRAMEO_LOG points at a file that gets one JSON line per
+"default") to a response: {stdout_before, stdout, stderr, stdout_hex,
+stderr_hex, exit, sleep, write_config}. stdout_before is printed and flushed
+before the sleep, like a line unframeo prints while it waits. FAKE_UNFRAMEO_LOG points at a file that gets one JSON line per
 call: argv, command, args, pid, and the mtime of each send source.
 """
 
@@ -52,6 +53,9 @@ def main() -> int:
     with open(os.environ["FAKE_UNFRAMEO_LOG"], "a") as log:
         log.write(json.dumps(record) + "\n")
 
+    if response.get("stdout_before"):
+        sys.stdout.write(response["stdout_before"])
+        sys.stdout.flush()
     if response.get("sleep"):
         time.sleep(response["sleep"])
     if "write_config" in response and "-config" in flags:

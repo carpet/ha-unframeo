@@ -50,7 +50,14 @@ async def test_send_file(
         {"file": str(photo), "caption": "Beach", "fit": True},
         return_response=True,
     )
-    assert response == {"id": PHOTO_ID}
+    # The frame comes back as its device id, for unframeo.delete (15.5).
+    registry = dr.async_get(hass)
+    (device,) = [
+        d
+        for d in dr.async_entries_for_config_entry(registry, setup.entry_id)
+        if (DOMAIN, PEER_ID) in d.identifiers
+    ]
+    assert response == {"id": PHOTO_ID, "frame": device.id}
     (upload,) = fake_app.uploads
     assert upload.data == JPEG
     assert upload.filename == "beach.jpg"

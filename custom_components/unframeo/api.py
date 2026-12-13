@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import logging
 from typing import Any
 
@@ -17,6 +18,7 @@ KILL_MARGIN = 30
 SLACK = 20
 SEND_TIMEOUT = 120 + 600 + KILL_MARGIN + SLACK
 INFO_TIMEOUT = 5 + 60 + KILL_MARGIN + SLACK
+DELETE_TIMEOUT = 120 + 180 + KILL_MARGIN + SLACK
 STATUS_TIMEOUT = 30
 MAX_RETRY_AFTER = 30
 
@@ -79,20 +81,39 @@ class UnframeoApi:
             f.add_field("file", data, filename=filename, content_type=content_type)
             return f
 
-        try:
-            return await self._request(
+        return await self._once_more_if_busy(
+            "send",
+            lambda: self._request(
                 "POST", "/api/send", data=form(), timeout=SEND_TIMEOUT
-            )
+            ),
+        )
+
+    async def delete(self, ids: list[int], frame: str | None = None) -> dict[str, Any]:
+        """Delete photos. Retried once when the app is busy, never after a
+        timeout: the frame may already have deleted them."""
+        body: dict[str, Any] = {"ids": ids}
+        if frame:
+            body["frame"] = frame
+        return await self._once_more_if_busy(
+            "delete",
+            lambda: self._request(
+                "POST", "/api/delete", json=body, timeout=DELETE_TIMEOUT
+            ),
+        )
+
+    async def _once_more_if_busy(
+        self, what: str, request: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> dict[str, Any]:
+        try:
+            return await request()
         except UnframeoApiError as err:
             if err.code != "busy":
                 raise
             retry_after = 5 if err.retry_after is None else err.retry_after
             delay = min(retry_after, MAX_RETRY_AFTER)
-            _LOGGER.debug("App busy, retrying the send in %s s", delay)
+            _LOGGER.debug("App busy, retrying the %s in %s s", what, delay)
             await asyncio.sleep(delay)
-            return await self._request(
-                "POST", "/api/send", data=form(), timeout=SEND_TIMEOUT
-            )
+            return await request()
 
     async def _request(
         self, method: str, path: str, *, timeout: float, **kwargs: Any

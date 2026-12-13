@@ -31,6 +31,19 @@
 </section>
 
 <section>
+  <h2>Photo management</h2>
+  <p class="muted">Deleting photos (the <code>unframeo.delete</code> action and the
+  <code>replace</code> option of <code>unframeo.send</code>) needs the frame's
+  permission. You can allow it on the frame while pairing, or ask for it here
+  with someone at the frame. Deleting is final.</p>
+  <ul id="manage"><li class="muted">Loading…</li></ul>
+  <p id="permission-status" role="status"></p>
+  <button id="permission-cancel" type="button" hidden>Cancel</button>
+  <p class="muted">While a request waits on the frame, sends and deletes wait
+  for it (up to about two and a half minutes).</p>
+</section>
+
+<section>
   <h2>Pair a frame</h2>
   <p class="muted">On the frame, open Settings, then "Pair with friends", and enter the code it shows.</p>
   <form id="pair-form">
@@ -111,6 +124,21 @@ async function refresh() {
       list.append(li);
     }
     $("client-name").textContent = status.client_name || "not set";
+    const manage = $("manage");
+    manage.replaceChildren();
+    for (const frame of status.frames) {
+      const li = document.createElement("li");
+      const known = { true: "may delete photos", false: "may not delete photos" };
+      li.textContent = frame.name + ": " + (known[frame.may_manage] || "not known yet") + " ";
+      if (frame.may_manage !== true) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "Allow deleting photos";
+        btn.addEventListener("click", () => askPermission(frame.name));
+        li.append(btn);
+      }
+      manage.append(li);
+    }
   } catch (e) {
     say(e.message, false);
   }
@@ -126,6 +154,60 @@ async function forgetFrame(frame) {
   }
   refresh();
 }
+
+const PERMISSION_TEXT = {
+  connecting: "Connecting to the frame…",
+  asked: "Approve the request on the frame now.",
+};
+let permissionTimer = null;
+
+function showPermission(state) {
+  const running = state.state === "connecting" || state.state === "asked";
+  const el = $("permission-status");
+  el.textContent = PERMISSION_TEXT[state.state] || state.message || "";
+  el.className = ["granted", "already"].includes(state.state) ? "ok"
+    : running || state.state === "idle" || state.state === "cancelled" ? "" : "error";
+  $("permission-cancel").hidden = !running;
+  setAllowButtons(running);
+  return running;
+}
+
+async function pollPermission() {
+  clearTimeout(permissionTimer);
+  try {
+    const state = await call("api/permission");
+    if (showPermission(state)) {
+      permissionTimer = setTimeout(pollPermission, 2000);
+    } else {
+      refresh();
+    }
+  } catch (e) {
+    say(e.message, false);
+  }
+}
+
+function setAllowButtons(disabled) {
+  for (const btn of $("manage").querySelectorAll("button")) btn.disabled = disabled;
+}
+
+async function askPermission(frame) {
+  setAllowButtons(true);  // one request at a time (the app refuses a second)
+  try {
+    showPermission(await post("api/permission", { frame }));
+  } catch (e) {
+    say(e.message, false);
+  }
+  pollPermission();
+}
+
+$("permission-cancel").addEventListener("click", async () => {
+  try {
+    showPermission(await post("api/permission/cancel"));
+  } catch (e) {
+    say(e.message, false);
+  }
+  refresh();
+});
 
 $("pair-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
@@ -186,6 +268,7 @@ $("discover").addEventListener("click", async () => {
 });
 
 refresh();
+pollPermission();
 </script>
 </body>
 </html>

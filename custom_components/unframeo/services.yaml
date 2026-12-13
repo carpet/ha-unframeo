@@ -24,3 +24,18 @@ send:
       default: false
       selector:
         boolean:
+    replace:
+      example: doorbell
+      selector:
+        text:
+delete:
+  fields:
+    frame:
+      selector:
+        device:
+          integration: unframeo
+    ids:
+      required: true
+      example: 1765190400123
+      selector:
+        object:

@@ -18,7 +18,7 @@ from unframeo_app.cli import Timeouts, UnframeoError, classify_error
 
 def fast(**extra: float) -> Timeouts:
     """FAST plus the new delete and permission limits."""
-    return dataclasses.replace(FAST, delete=2, permission=2, **extra)
+    return dataclasses.replace(FAST, **{"delete": 2, "permission": 2, **extra})
 
 
 def _alive(pid: int) -> bool:

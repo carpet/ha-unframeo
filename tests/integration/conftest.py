@@ -88,6 +88,8 @@ class FakeApp:
     sent_count: int = 0
     # When set, send requests wait for it before answering.
     send_gate: asyncio.Event | None = None
+    # The frame a send without a frame field reports (the app's default).
+    send_frame: str = "frame1"
     # Delete: request bodies received, and queued error responses.
     deletes: list[dict[str, Any]] = field(default_factory=list)
     delete_errors: list[web.Response] = field(default_factory=list)
@@ -143,7 +145,7 @@ class FakeApp:
         photo_id = PHOTO_ID + self.sent_count
         self.sent_count += 1
         return web.json_response(
-            {"id": photo_id, "frame": fields.get("frame") or "frame1"}
+            {"id": photo_id, "frame": fields.get("frame") or self.send_frame}
         )
 
     async def handle_delete(self, request: web.Request) -> web.Response:

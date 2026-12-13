@@ -120,6 +120,7 @@ async def test_status_paired_does_not_run_unframeo(make_client, fake: Fake) -> N
             "name": "frame1",
             "peer_id": "0123456789abcdef",
             "paired_at": "2026-12-08T10:00:00Z",
+            "may_manage": None,  # unknown until info, permission or delete
         }
     ]
     assert body["default_frame"] == "frame1"

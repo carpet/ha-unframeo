@@ -17,6 +17,7 @@ from .coordinator import (
     UnframeoData,
 )
 from .services import async_setup_services
+from .slots import Slots
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -34,7 +35,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     status = StatusCoordinator(hass, entry, api)
     await status.async_config_entry_first_refresh()
     info = InfoCoordinator(hass, entry, api, status)
-    entry.runtime_data = UnframeoData(api=api, status=status, info=info)
+    slots = Slots(hass, entry.entry_id)
+    await slots.async_load()
+    entry.runtime_data = UnframeoData(api=api, status=status, info=info, slots=slots)
     # Asking each frame can take a minute or more if one is off, so it runs
     # in the background rather than holding up Home Assistant's start.
     entry.async_create_background_task(
@@ -67,6 +70,7 @@ def _remove_forgotten_frames(hass: HomeAssistant, entry: UnframeoConfigEntry) ->
     if not status.last_update_success:
         return  # an unreachable app says nothing about which frames exist
     paired = {f["peer_id"] for f in status.frames()}
+    entry.runtime_data.slots.forget_frames(paired)
     devices = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         peers = {i for d, i in device.identifiers if d == DOMAIN}

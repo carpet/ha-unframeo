@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- Delete photos: the `unframeo.delete` action, and an **Allow deleting photos**
+  request on the app's page for frames paired without that permission.
+- `unframeo.send` takes `replace`, a slot name: the photo last sent under the
+  same name is deleted once the new one arrives. Failed deletes are retried on
+  later sends; a repair issue appears if the frame does not allow deleting.
+- `unframeo.send` also returns the frame's device id, and "last sent" gains a
+  `photo_id` attribute.
+- New diagnostic sensor "May manage photos".
+- Photo ids from the Frameo phone app (negative numbers) are accepted.
+
 ## 0.1.1
 
 - Pairing under a name another frame already has is refused, instead of

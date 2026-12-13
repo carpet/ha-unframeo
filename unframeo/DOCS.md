@@ -29,6 +29,16 @@ data:
 `file` (a path Home Assistant may read, see `allowlist_external_dirs`) and
 `url` work the same way. See the integration's README for details.
 
+## Deleting photos
+
+`unframeo.delete`, and the `replace` option of `unframeo.send`, need the
+frame's permission to manage photos. Allow it on the frame while pairing, or
+on this app's page: select **Allow deleting photos** under "Photo management"
+and approve the request on the frame. The frame does not report a refusal, so
+a request nobody approves ends after two minutes; **Cancel** ends it sooner.
+While a request waits, sends and deletes wait for it (up to about two and a
+half minutes). Deleting is final.
+
 ## Options
 
 - **Network:** `auto` looks for the frame on the local network and uses

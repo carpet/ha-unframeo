@@ -4,6 +4,7 @@ before the code. Slot names and pictures are generic on purpose."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from homeassistant.components.camera import Image
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
+from homeassistant.helpers.storage import Store
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import voluptuous as vol
@@ -241,6 +243,36 @@ async def test_old_app_deletes_nothing_and_raises_a_repair(
     assert len(_issues(hass)) == 1
 
 
+async def test_old_app_never_queues_the_old_id(
+    hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """Review 2026-12-13: the version is checked before the pending list is
+    touched, so a concurrent drain cannot take the id from under it."""
+    fake_app.status = status_body(version="0.1.1")
+    await _setup(hass, entry)
+    await _send(hass, "picture")
+    saved: list[dict] = []
+
+    async def record(self: Store, data: dict) -> None:
+        saved.append(copy.deepcopy(data))
+
+    with patch.object(Store, "async_save", autospec=True, side_effect=record):
+        await _send(hass, "picture")
+    slots = [s for d in saved if "picture" in str(d) for s in _all_slots(d)]
+    assert slots
+    assert all(s["pending"] == [] for s in slots)
+
+
+def _all_slots(data: dict) -> list[dict]:
+    return [
+        slot
+        for frames in data.values()
+        if isinstance(frames, dict)
+        for slot in frames.values()
+        if isinstance(slot, dict) and "pending" in slot
+    ]
+
+
 async def test_missing_old_photo_counts_as_replaced(
     hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
 ) -> None:
@@ -253,6 +285,19 @@ async def test_missing_old_photo_counts_as_replaced(
     app.deletes.clear()
     await _send(hass, "picture")
     assert app.deleted_ids() == [P1]
+
+
+async def test_frame_missing_from_cached_status_is_still_recorded(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """Review 2026-12-13: a frame paired since the last status refresh is
+    looked up again, not dropped from its slot."""
+    await _setup(hass, entry)
+    app.status = status_body(["hall"], version="0.2.0", may_manage=True)
+    app.send_frame = "hall"
+    await _send(hass, "picture")
+    await _send(hass, "picture")
+    assert app.deletes == [{"ids": [P0], "frame": "hall"}]
 
 
 # Concurrency (H1)

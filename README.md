@@ -51,8 +51,9 @@ One device per paired frame, with:
 | Entity | What it shows |
 |---|---|
 | `binary_sensor.<frame>_reachable` | Whether the frame answered the last check or send |
-| `sensor.<frame>_last_sent` | When Home Assistant last sent it a photo |
+| `sensor.<frame>_last_sent` | When Home Assistant last sent it a photo; attribute `photo_id` is that photo's id |
 | `sensor.<frame>_reached_over` | Diagnostic: `local` (directly) or `relay` (through Frameo's servers) |
+| `binary_sensor.<frame>_may_manage_photos` | Diagnostic: whether the frame lets Home Assistant delete photos; unknown until the app has learnt it |
 
 The frame is checked when Home Assistant starts, then once an hour by default
 (integration options). Each check connects to the frame. A send also updates
@@ -70,10 +71,31 @@ Give exactly one of `file`, `url` or `camera_entity_id`.
 | `camera_entity_id` | A snapshot from the camera, dated now. |
 | `caption` | Optional text shown with the photo. |
 | `fit` | Show the whole photo instead of filling the screen. |
+| `replace` | Optional slot name (1-64 of `A-Z a-z 0-9 _ . -`). After this photo arrives, the photo last sent with the same name to the same frame is deleted, so the frame keeps one photo per name. Needs permission to manage photos (below). |
 
 Photos are limited to 64 MiB. Only pictures can be sent, not videos: a file or
 URL whose name or declared type is not a picture is refused, as is anything
-that looks like text. The action returns `{id}`, the frame's id for the photo.
+that looks like text. The action returns `{id, frame}`: the frame's id for the
+photo, and the frame's device id. With `replace` it also returns `replaced`,
+the id it deleted, or `null` when the slot was empty or the delete has to be
+retried.
+
+With `replace`, a send never fails because of the delete. A delete that fails
+is retried on the next send (at most 20 ids per slot are kept for retrying).
+If the frame does not allow deleting, or the app is older than 0.2.0, a
+repair issue says so and the old photo stays on the frame. If the frame
+stores a photo but its answer is lost, the send fails without an id, so that
+photo is never replaced: delete it on the frame.
+
+A regularly refreshed picture, keeping only the newest on the frame:
+
+```yaml
+action: unframeo.send
+data:
+  url: https://example.com/today.png
+  replace: today
+  fit: true
+```
 
 ```yaml
 action: unframeo.send
@@ -106,6 +128,47 @@ automation:
 ```
 
 This misses files added while Home Assistant is not running.
+
+## Action: `unframeo.delete`
+
+Deletes photos from a frame. **Deletion is final**: the frame keeps no copy.
+
+| Field | Notes |
+|---|---|
+| `ids` | A photo id, or a list of up to 100, as returned by `unframeo.send`. |
+| `frame` | The frame device. Optional with one paired frame, required with more. Use the `frame` that `unframeo.send` returned: an id from one frame means nothing on another. |
+
+The action returns `{requested}`, the number of ids sent. The frame
+acknowledges an id it does not have as if it had deleted it, so this is not a
+count of photos deleted.
+
+Deleting needs the frame's permission to manage photos. Allow it on the frame
+while pairing, or later: open the app's page, select **Allow deleting
+photos**, and approve the request on the frame. A frame never reports a
+refusal, so a request nobody approves ends after two minutes. While it waits,
+sends and deletes wait too.
+
+Permission to manage covers every photo on the frame, including those sent
+from the Frameo phone app, so a wrong id can delete someone else's photo.
+
+Send a snapshot, then delete it an hour later:
+
+```yaml
+actions:
+  - action: unframeo.send
+    data:
+      camera_entity_id: camera.front_door
+    response_variable: sent
+  - delay: "01:00:00"
+  - action: unframeo.delete
+    data:
+      ids: "{{ sent.id }}"
+      frame: "{{ sent.frame }}"
+```
+
+The delay does not survive a Home Assistant restart. The `photo_id` attribute
+of "last sent" also holds the last id, but any later send overwrites it, so
+the response variable is safer.
 
 ## Privacy and security
 

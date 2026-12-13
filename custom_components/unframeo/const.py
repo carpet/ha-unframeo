@@ -19,3 +19,10 @@ ATTR_URL = "url"
 ATTR_CAMERA = "camera_entity_id"
 ATTR_CAPTION = "caption"
 ATTR_FIT = "fit"
+ATTR_REPLACE = "replace"
+
+SERVICE_DELETE = "delete"
+ATTR_IDS = "ids"
+
+# The first app version with /api/delete.
+MIN_DELETE_VERSION = "0.2.0"

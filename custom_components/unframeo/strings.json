@@ -41,6 +41,9 @@
     "binary_sensor": {
       "reachable": {
         "name": "Reachable"
+      },
+      "may_manage_photos": {
+        "name": "May manage photos"
       }
     },
     "sensor": {
@@ -84,8 +87,36 @@
         "fit": {
           "name": "Fit",
           "description": "Show the whole photo instead of filling the screen."
+        },
+        "replace": {
+          "name": "Replace",
+          "description": "A name for a slot, such as doorbell. The photo previously sent with the same name to the same frame is deleted after this one arrives, so the frame keeps one photo per name. Needs the frame's permission to manage photos."
         }
       }
+    },
+    "delete": {
+      "name": "Delete photos",
+      "description": "Deletes photos from a Frameo frame. Final: the frame keeps no copy. Needs the frame's permission to manage photos.",
+      "fields": {
+        "frame": {
+          "name": "Frame",
+          "description": "The frame to delete from. Required when more than one frame is paired; use the frame returned by unframeo.send."
+        },
+        "ids": {
+          "name": "Photo ids",
+          "description": "A photo id, or a list of ids, as returned by unframeo.send."
+        }
+      }
+    }
+  },
+  "issues": {
+    "missing_permission": {
+      "title": "{frame} does not let Home Assistant delete photos",
+      "description": "A photo sent with the replace option could not delete the one before it. Open the Frameo app's page, select Allow deleting photos, then approve the request on the frame."
+    },
+    "old_app": {
+      "title": "Update the unframeo app to delete photos",
+      "description": "The replace option on {frame} needs the unframeo app 0.2.0 or later. Photos it would have replaced stay on the frame."
     }
   }
 }

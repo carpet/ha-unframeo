@@ -25,6 +25,7 @@ from custom_components.unframeo import api
 from custom_components.unframeo.const import DOMAIN
 
 MAX_ID = 2**63 - 1
+MIN_ID = -(2**63)  # phone-app photos have negative ids (step 0)
 MAY_MANAGE = "binary_sensor.frame1_may_manage_photos"
 LAST_SENT = "sensor.frame1_last_sent"
 COMPONENT = Path(__file__).parents[2] / "custom_components" / "unframeo"
@@ -70,9 +71,20 @@ def _device_id(hass: HomeAssistant, peer_id: str = PEER_ID) -> str:
         (str(PHOTO_ID), [PHOTO_ID]),
         ([str(PHOTO_ID), 3], [PHOTO_ID, 3]),
         ([MAX_ID], [MAX_ID]),
+        ([-5, MIN_ID], [-5, MIN_ID]),
+        ("-5", [-5]),
         (list(range(1, 101)), list(range(1, 101))),
     ],
-    ids=["single", "list", "digit-string", "mixed", "max", "100"],
+    ids=[
+        "single",
+        "list",
+        "digit-string",
+        "mixed",
+        "max",
+        "negative",
+        "negative-string",
+        "100",
+    ],
 )
 async def test_delete_ids(
     hass: HomeAssistant, app_0_2: FakeApp, entry: MockConfigEntry, ids, sent
@@ -91,7 +103,7 @@ async def test_delete_ids(
     [
         [],
         0,
-        -1,
+        MIN_ID - 1,
         MAX_ID + 1,
         True,
         [True],
@@ -104,7 +116,7 @@ async def test_delete_ids(
     ids=[
         "empty",
         "zero",
-        "negative",
+        "under-int64",
         "over-int64",
         "bool",
         "bool-in-list",

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
+import contextlib
+from dataclasses import dataclass, field
 import hmac
 import logging
 import os
@@ -22,6 +25,10 @@ MAX_FIELD = 4096
 # 9999-12-31T23:59:59.999Z: later values overflow time_t on some platforms.
 MAX_TAKEN_MS = 253_402_300_799_999
 RETRY_AFTER = 5
+MAX_DELETE = 100
+# unframeo parses ids as int64; phone-app photos have negative ids (step 0).
+MIN_ID = -(2**63)
+MAX_ID = 2**63 - 1
 INGRESS_IP = "172.30.32.2"
 STATIC = Path(__file__).parent / "static"
 
@@ -44,6 +51,9 @@ STATUS_FOR_CODE = {
     "unauthorised": 401,
     "not_authorised": 403,
     "ingress_only": 403,
+    "missing_permission": 403,
+    "declined": 403,
+    "missing_photo": 404,
     "not_paired": 409,
     "name_taken": 409,
     "unpaired_on_frame": 409,
@@ -51,10 +61,38 @@ STATUS_FOR_CODE = {
     "busy": 503,
     "timeout": 504,
     "unreachable": 504,
+    "not_approved": 504,
 }
+
+# Permission request states that are still running.
+RUNNING = ("connecting", "asked")
+
+
+@dataclass
+class Permission:
+    """The one permission request the page can run at a time."""
+
+    frame: str | None = None
+    state: str = "idle"
+    message: str = ""
+    task: asyncio.Task[None] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"frame": self.frame, "state": self.state, "message": self.message}
+
+
+@dataclass
+class ManageCache:
+    """Whether each frame lets this client manage photos, by frame name.
+    In memory only: the integration's hourly info poll refills it."""
+
+    by_frame: dict[str, bool] = field(default_factory=dict)
+
 
 UNFRAMEO: web.AppKey[Unframeo] = web.AppKey("unframeo", Unframeo)
 SETTINGS: web.AppKey[dict[str, Any]] = web.AppKey("settings", dict)
+PERMISSION: web.AppKey[Permission] = web.AppKey("permission", Permission)
+MANAGE: web.AppKey[ManageCache] = web.AppKey("manage", ManageCache)
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -121,6 +159,34 @@ def _string(body: dict[str, Any], key: str, *, required: bool = True) -> str | N
     return value.strip()
 
 
+def _frame_name(unframeo: Unframeo, frame: str | None) -> str | None:
+    """The frame a command goes to: the one named, else the default, else the
+    only one paired."""
+    if frame:
+        return frame
+    config = unframeo.read_config()
+    if config["default_frame"]:
+        return config["default_frame"]
+    frames = config["frames"]
+    return frames[0]["name"] if len(frames) == 1 else None
+
+
+def _ids(body: dict[str, Any]) -> list[int]:
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise ApiError("bad_request", "ids must be a non-empty list of photo ids")
+    if len(ids) > MAX_DELETE:
+        raise ApiError("bad_request", f"at most {MAX_DELETE} ids at a time")
+    result: list[int] = []
+    for value in ids:
+        # bool is an int subclass, and 1.0 is not an id either.
+        if type(value) is not int or value == 0 or not MIN_ID <= value <= MAX_ID:
+            raise ApiError("bad_request", "each id must be a non-zero 64-bit integer")
+        if value not in result:
+            result.append(value)
+    return result
+
+
 # Handlers
 
 
@@ -131,11 +197,15 @@ async def index(request: web.Request) -> web.Response:
 async def status(request: web.Request) -> web.Response:
     settings = request.app[SETTINGS]
     unframeo = request.app[UNFRAMEO]
+    config = unframeo.read_config()
+    manage = request.app[MANAGE].by_frame
+    for frame in config["frames"]:
+        frame["may_manage"] = manage.get(frame["name"])
     return web.json_response(
         {
             "instance_id": settings["instance_id"],
             "version": settings["version"],
-            **unframeo.read_config(),
+            **config,
             "busy": unframeo.busy,
         }
     )
@@ -195,6 +265,8 @@ async def name(request: web.Request) -> web.Response:
 async def info(request: web.Request) -> web.Response:
     frame = request.query.get("frame") or None
     result = await request.app[UNFRAMEO].info(frame, poll=True)
+    # unframeo's Granted needs both, so the cache does too.
+    request.app[MANAGE].by_frame[result.frame] = result.may_view and result.may_manage
     return web.json_response(result.as_dict())
 
 
@@ -314,6 +386,102 @@ async def send(request: web.Request) -> web.Response:
     return web.json_response({"id": result.id, "frame": result.frame})
 
 
+async def delete(request: web.Request) -> web.Response:
+    body = await _json(request)
+    ids = _ids(body)
+    frame = _string(body, "frame", required=False)
+    unframeo = request.app[UNFRAMEO]
+    name = _frame_name(unframeo, frame)
+    cache = request.app[MANAGE].by_frame
+    try:
+        await unframeo.delete(ids, frame=frame)
+    except UnframeoError as err:
+        if err.code == "missing_permission" and name:
+            cache[name] = False
+        raise
+    if name:
+        cache[name] = True
+    return web.json_response({"requested": len(ids), "frame": name})
+
+
+async def _run_permission(app: web.Application, frame: str | None) -> None:
+    state = app[PERMISSION]
+    unframeo = app[UNFRAMEO]
+
+    def asked() -> None:
+        state.state = "asked"
+        state.message = "Approve the request on the frame now."
+
+    try:
+        outcome = await unframeo.permission_manage(frame=frame, on_asked=asked)
+    except asyncio.CancelledError:
+        state.state, state.message = "cancelled", "The request was cancelled."
+        raise
+    except UnframeoError as err:
+        code = err.code if err.code in ("declined", "not_approved") else "failed"
+        if code == "not_approved":
+            # The frame never reports a Deny (step 0), so a timeout may be one.
+            message = "The frame denied the request, or nobody answered it in time."
+        else:
+            message = str(err)
+        state.state, state.message = code, message
+        return
+    except Exception as err:
+        _LOGGER.exception("Permission request failed")
+        state.state, state.message = "failed", str(err)
+        return
+    state.state = outcome
+    state.message = (
+        "The frame already lets Home Assistant delete photos."
+        if outcome == "already"
+        else "The frame now lets Home Assistant delete photos."
+    )
+    if state.frame:
+        app[MANAGE].by_frame[state.frame] = True
+
+
+async def permission_start(request: web.Request) -> web.Response:
+    _ingress_only(request)
+    state = request.app[PERMISSION]
+    body = await _json(request) if request.can_read_body else {}
+    frame = _string(body, "frame", required=False)
+    # Checked after the last await, so two requests at once cannot both pass
+    # before either marks the state as running.
+    if state.state in RUNNING:
+        return web.json_response(
+            {**state.as_dict(), "code": "running", "error": "a request is running"},
+            status=409,
+        )
+    unframeo = request.app[UNFRAMEO]
+    if not unframeo.read_config()["paired"]:
+        raise UnframeoError(
+            "not_paired", "no frame is paired yet: pair one from the app's page"
+        )
+    state.frame = _frame_name(unframeo, frame)
+    state.state, state.message = "connecting", "Connecting to the frame."
+    state.task = asyncio.create_task(_run_permission(request.app, frame))
+    return web.json_response(state.as_dict(), status=202)
+
+
+async def permission_get(request: web.Request) -> web.Response:
+    _ingress_only(request)
+    return web.json_response(request.app[PERMISSION].as_dict())
+
+
+async def _stop_permission(app: web.Application) -> None:
+    task = app[PERMISSION].task
+    if task and not task.done():
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+async def permission_cancel(request: web.Request) -> web.Response:
+    _ingress_only(request)
+    await _stop_permission(request.app)
+    return web.json_response(request.app[PERMISSION].as_dict())
+
+
 def create_app(
     *,
     unframeo: Unframeo,
@@ -327,6 +495,8 @@ def create_app(
 ) -> web.Application:
     app = web.Application(middlewares=[_errors, _auth])
     app[UNFRAMEO] = unframeo
+    app[PERMISSION] = Permission()
+    app[MANAGE] = ManageCache()
     app[SETTINGS] = {
         "token": token,
         "instance_id": instance_id,
@@ -345,4 +515,13 @@ def create_app(
     app.router.add_post("/api/send", send)
     app.router.add_post("/api/discover", discover)
     app.router.add_get("/api/token", get_token)
+    app.router.add_post("/api/delete", delete)
+    app.router.add_post("/api/permission", permission_start)
+    app.router.add_get("/api/permission", permission_get)
+    app.router.add_post("/api/permission/cancel", permission_cancel)
+
+    async def stop(app: web.Application) -> None:
+        await _stop_permission(app)
+
+    app.on_cleanup.append(stop)
     return app

@@ -8,6 +8,7 @@ so a change in upstream's wording fails loudly instead of being misread.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
 import json
@@ -22,6 +23,13 @@ PREFIX = "unframeo: "
 
 # Substrings of unframeo's error messages, in the order they are checked.
 _ERROR_CODES: tuple[tuple[str, str], ...] = (
+    # A refused permission request, whatever reason the frame gave: what a
+    # Deny looks like is unknown upstream, so any refusal is a decline.
+    ("the frame refused the request to", "declined"),
+    ("this pairing may not do that", "missing_permission"),
+    ("the frame has no photo with that id", "missing_photo"),
+    ("nobody approved the request within", "not_approved"),
+    ("the frame declined", "declined"),
     ("this client is not authorised", "not_authorised"),
     ("refused the connection", "unpaired_on_frame"),
     ("did not answer", "unreachable"),
@@ -41,6 +49,12 @@ _PAIRED = re.compile(r"^Paired with (?P<frame>.+)\.$", re.MULTILINE)
 _INFO_LINE = re.compile(r"^  (?P<key>[A-Z][a-z]+(?: [a-z]+)?) +(?P<value>.*)$")
 _SIZE = re.compile(r"^(\d+) by (\d+)$")
 _LOCAL = re.compile(r"^over the local network at (?P<address>\S+)$")
+_REMOVED = re.compile(r"^Removed (?P<n>\d+) item\(s\) from .+\.$", re.MULTILINE)
+_ASKED = "Asked "
+_ALREADY = "already lets this client manage photos."
+_GRANTED = re.compile(r"^Granted\.$", re.MULTILINE)
+# unframeo's hint names a shell command, which means nothing in Home Assistant.
+_SHELL_HINT = '  ask for it with "unframeo permission'
 
 
 class UnframeoError(Exception):
@@ -60,6 +74,8 @@ class Timeouts:
     info: float = 60
     pair: float = 60
     discover: float = 30
+    delete: float = 180  # 120 s acknowledgement wait plus the connection
+    permission: float = 120  # how long the prompt waits on the frame
     local: float = 30  # name and forget: no connection
     kill_margin: float = 30
     user_lock_wait: float = 120
@@ -116,7 +132,7 @@ def _error_message(stderr: str, returncode: int) -> str:
     if not starts:
         text = "\n".join(lines).strip()
         return text or f"unframeo exited with status {returncode}"
-    tail = lines[starts[-1] :]
+    tail = [line for line in lines[starts[-1] :] if not line.startswith(_SHELL_HINT)]
     tail[0] = tail[0][len(PREFIX) :]
     return "\n".join(tail)
 
@@ -314,6 +330,55 @@ class Unframeo:
             )
         return result
 
+    async def delete(self, ids: list[int], frame: str | None = None) -> int:
+        """Delete photos by id. Final on the frame. A missing id is
+        acknowledged like a present one (step 0), so the count is only the
+        number of ids sent."""
+        self._require_config()
+        stdout = await self._run(
+            "delete",
+            [str(i) for i in ids],
+            connect=True,
+            timeout=self.timeouts.delete,
+            frame=frame,
+        )
+        m = _REMOVED.search(stdout)
+        if not m:
+            raise UnframeoError(
+                "failed", "unframeo reported success but printed no Removed line"
+            )
+        return int(m.group("n"))
+
+    async def permission_manage(
+        self,
+        frame: str | None = None,
+        wait: float | None = None,
+        on_asked: Callable[[], None] | None = None,
+    ) -> str:
+        """Ask the frame to let this client manage photos. Returns "already"
+        or "granted". `on_asked` is called once the prompt is on the frame.
+        A Deny is never reported by the frame (step 0): it ends as
+        not_approved when `wait` runs out."""
+        self._require_config()
+
+        def line(text: str) -> None:
+            if on_asked and text.startswith(_ASKED):
+                on_asked()
+
+        stdout = await self._run(
+            "permission",
+            ["manage"],
+            connect=True,
+            timeout=wait if wait is not None else self.timeouts.permission,
+            frame=frame,
+            on_line=line,
+        )
+        if _ALREADY in stdout:
+            return "already"
+        if _GRANTED.search(stdout):
+            return "granted"
+        raise UnframeoError("failed", "unframeo permission printed no outcome")
+
     async def discover(self) -> str:
         return await self._run(
             "discover", [], connect=True, timeout=self.timeouts.discover
@@ -374,6 +439,7 @@ class Unframeo:
         frame: str | None = None,
         extra_flags: list[str] | None = None,
         poll: bool = False,
+        on_line: Callable[[str], None] | None = None,
     ) -> str:
         argv = self._argv(
             command,
@@ -397,7 +463,7 @@ class Unframeo:
             self._proc = proc
             try:
                 out, err = await asyncio.wait_for(
-                    proc.communicate(), timeout + self.timeouts.kill_margin
+                    self._collect(proc, on_line), timeout + self.timeouts.kill_margin
                 )
             except TimeoutError:
                 await self._kill(proc)
@@ -420,6 +486,27 @@ class Unframeo:
             _LOGGER.debug("unframeo %s failed (%s): %s", command, code, message)
             raise UnframeoError(code, message)
         return stdout
+
+    @staticmethod
+    async def _collect(
+        proc: asyncio.subprocess.Process, on_line: Callable[[str], None] | None
+    ) -> tuple[bytes, bytes]:
+        """Like communicate(), but hands each stdout line to `on_line` as it
+        arrives, so a caller can react while the command is still waiting."""
+        if on_line is None:
+            return await proc.communicate()
+        assert proc.stdout is not None and proc.stderr is not None
+        err_task = asyncio.ensure_future(proc.stderr.read())
+        out = bytearray()
+        try:
+            while raw := await proc.stdout.readline():
+                out += raw
+                on_line(raw.decode(errors="replace").rstrip("\n"))
+            err = await err_task
+        finally:
+            err_task.cancel()
+        await proc.wait()
+        return bytes(out), err
 
     @staticmethod
     async def _kill(proc: asyncio.subprocess.Process) -> None:

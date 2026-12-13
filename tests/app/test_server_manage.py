@@ -14,14 +14,16 @@ from conftest import CONFIG_ONE_FRAME, FAST, Fake, response
 import pytest
 from test_server import AUTH, INSTANCE_ID, TOKEN
 
+from unframeo_app import server
 from unframeo_app.cli import Timeouts
 from unframeo_app.server import create_app
 
 MAX_ID = 2**63 - 1
+MIN_ID = -(2**63)  # phone-app photos have negative ids (step 0)
 
 
 def fast(**extra: float) -> Timeouts:
-    return dataclasses.replace(FAST, delete=2, permission=2, **extra)
+    return dataclasses.replace(FAST, **{"delete": 2, "permission": 2, **extra})
 
 
 def _alive(pid: int) -> bool:
@@ -117,7 +119,7 @@ async def test_delete_from_ingress(make_client, fake: Fake) -> None:
         {"ids": []},
         {"ids": list(range(1, 102))},
         {"ids": [0]},
-        {"ids": [-1]},
+        {"ids": [MIN_ID - 1]},
         {"ids": [MAX_ID + 1]},
         {"ids": [True]},
         {"ids": [1.0]},
@@ -134,7 +136,7 @@ async def test_delete_from_ingress(make_client, fake: Fake) -> None:
         "empty",
         "over-100",
         "zero",
-        "negative",
+        "under-int64",
         "over-int64",
         "bool",
         "float-whole",
@@ -154,6 +156,18 @@ async def test_delete_validates(make_client, fake: Fake, body: Any) -> None:
     assert resp.status == 400
     assert (await resp.json())["code"] == "bad_request"
     assert fake.calls() == []
+
+
+async def test_delete_accepts_negative_ids(make_client, fake: Fake) -> None:
+    fake.write_config()
+    fake.script(delete=response("delete_ok"))
+    client = await make_client()
+    resp = await client.post(
+        "/api/delete", json={"ids": [-5, MIN_ID, MAX_ID]}, headers=AUTH
+    )
+    assert resp.status == 200
+    assert (await resp.json())["requested"] == 3
+    assert fake.calls()[-1]["args"] == ["-5", str(MIN_ID), str(MAX_ID)]
 
 
 async def test_delete_accepts_100(make_client, fake: Fake) -> None:
@@ -276,6 +290,31 @@ async def test_permission_one_at_a_time(make_client, fake: Fake) -> None:
     resp = await client.post("/api/permission", json={})
     assert resp.status == 409
     assert (await resp.json())["state"] == "asked"
+    assert len(fake.calls()) == 1
+
+
+async def test_permission_two_posts_at_once_start_one_request(
+    make_client, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 2026-12-13: a double-click must not start two requests. Reading
+    the body can yield to the other request, so the test makes it yield."""
+    real_json = server._json
+
+    async def slow_json(request: Any) -> Any:
+        await asyncio.sleep(0.05)
+        return await real_json(request)
+
+    monkeypatch.setattr(server, "_json", slow_json)
+    fake.write_config()
+    fake.script(permission=response("permission_granted", sleep=2))
+    client = await make_client(ingress=True)
+    first, second = await asyncio.gather(
+        client.post("/api/permission", json={}),
+        client.post("/api/permission", json={}),
+    )
+    assert sorted([first.status, second.status]) == [202, 409]
+    await _wait_state(client, "asked")
+    await asyncio.sleep(0.3)
     assert len(fake.calls()) == 1
 
 

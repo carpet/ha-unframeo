@@ -21,6 +21,7 @@ from .const import (
     DOMAIN,
     STATUS_INTERVAL,
 )
+from .slots import Slots
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,6 +34,7 @@ class FrameState:
     reachable: bool | None = None
     reached_over: str | None = None
     last_sent: datetime | None = None
+    last_photo_id: int | None = None
 
 
 @dataclass
@@ -40,6 +42,7 @@ class UnframeoData:
     api: UnframeoApi
     status: StatusCoordinator
     info: InfoCoordinator
+    slots: Slots
 
 
 type UnframeoConfigEntry = ConfigEntry[UnframeoData]
@@ -131,12 +134,14 @@ class InfoCoordinator(DataUpdateCoordinator[dict[str, FrameState]]):
         return states
 
     @callback
-    def record_send(self, frame: str, *, ok: bool, when: datetime) -> None:
+    def record_send(
+        self, frame: str, *, ok: bool, when: datetime, photo_id: int | None = None
+    ) -> None:
         """Update a frame's state from a send, without asking the frame."""
         data = dict(self.data or {})
         prev = data.get(frame, FrameState())
         data[frame] = (
-            replace(prev, reachable=True, last_sent=when)
+            replace(prev, reachable=True, last_sent=when, last_photo_id=photo_id)
             if ok
             else replace(prev, reachable=False)
         )

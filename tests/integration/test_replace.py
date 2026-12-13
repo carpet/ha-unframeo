@@ -7,6 +7,7 @@ import asyncio
 import copy
 import logging
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from conftest import PHOTO_ID, FakeApp, error, status_body
@@ -139,7 +140,7 @@ async def test_a_failed_send_deletes_nothing(
     assert app.deleted_ids() == [P0]
 
 
-@pytest.mark.parametrize("slot", ["", "a" * 65, "two words", "slash/slot"])
+@pytest.mark.parametrize("slot", ["", "a" * 65, "two words", "slash/slot", "picture\n"])
 async def test_replace_is_validated(
     hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry, slot: str
 ) -> None:
@@ -341,11 +342,43 @@ async def test_a_send_retries_at_most_three_ids_of_other_slots(
     assert all(len(body["ids"]) == 1 for body in app.deletes)
 
 
+async def test_a_send_without_replace_retries_at_most_three_ids_of_other_slots(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    await _setup(hass, entry)
+    await _send(hass, "abandoned")
+    for _ in range(5):
+        app.delete_errors = [error("unreachable", 504)] * 30
+        await _send(hass, "abandoned")
+    app.delete_errors = []
+    app.deletes.clear()
+    response = await _send(hass, None)
+    assert "replaced" not in response
+    assert len(app.deletes) == 3
+    assert all(len(body["ids"]) == 1 for body in app.deletes)
+
+
+async def test_a_send_without_replace_deletes_nothing_on_an_old_app(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    await _setup(hass, entry)
+    await _send(hass, "abandoned")
+    app.delete_errors = [error("unreachable", 504)]
+    await _send(hass, "abandoned")  # leaves P0 queued
+    app.status = status_body(version="0.1.1")
+    await entry.runtime_data.status.async_refresh()
+    app.delete_errors = []
+    app.deletes.clear()
+    await _send(hass, None)
+    assert app.deletes == []
+
+
 async def test_forgetting_a_frame_drops_its_slots(
     hass: HomeAssistant,
     fake_app: FakeApp,
     entry: MockConfigEntry,
     caplog: pytest.LogCaptureFixture,
+    hass_storage: dict[str, Any],
 ) -> None:
     fake_app.status = status_body(["frame1", "hall"], version="0.2.0")
     await _setup(hass, entry)
@@ -353,11 +386,14 @@ async def test_forgetting_a_frame_drops_its_slots(
     await _send(hass, "picture", hall)
     fake_app.delete_errors = [error("unreachable", 504)]
     await _send(hass, "picture", hall)
+    key = f"{DOMAIN}.{entry.entry_id}.slots"
+    assert "hall-peer" in hass_storage[key]["data"]
     fake_app.status = status_body(["frame1"], version="0.2.0")
     with caplog.at_level(logging.WARNING):
         await entry.runtime_data.status.async_refresh()
         await hass.async_block_till_done()
     assert "undeleted" in caplog.text
+    assert "hall-peer" not in hass_storage[key]["data"]
 
 
 # Description

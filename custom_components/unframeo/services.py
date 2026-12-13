@@ -55,7 +55,7 @@ MAX_DELETE = 100
 # unframeo parses ids as int64; phone-app photos have negative ids.
 MIN_ID = -(2**63)
 MAX_ID = 2**63 - 1
-SLOT = r"^[A-Za-z0-9_.-]{1,64}$"
+SLOT = r"^[A-Za-z0-9_.-]{1,64}\Z"
 MISSING_PERMISSION = (
     "This frame has not allowed Home Assistant to delete photos. Open the "
     "Frameo page and select Allow deleting photos, then approve on the frame."

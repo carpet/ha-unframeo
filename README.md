@@ -77,8 +77,9 @@ Photos are limited to 64 MiB. Only pictures can be sent, not videos: a file or
 URL whose name or declared type is not a picture is refused, as is anything
 that looks like text. The action returns `{id, frame}`: the frame's id for the
 photo, and the frame's device id. With `replace` it also returns `replaced`,
-the id it deleted, or `null` when the slot was empty or the delete has to be
-retried.
+the id it deleted, or `null` when the slot was empty, the delete has to be
+retried, or the frame cannot delete yet (no permission to manage photos, or an
+app older than 0.2.0; a repair issue says which).
 
 With `replace`, a send never fails because of the delete. A delete that fails
 is retried on the next send (at most 20 ids per slot are kept for retrying).
@@ -140,7 +141,8 @@ Deletes photos from a frame. **Deletion is final**: the frame keeps no copy.
 
 The action returns `{requested}`, the number of ids sent. The frame
 acknowledges an id it does not have as if it had deleted it, so this is not a
-count of photos deleted.
+count of photos deleted. When a single id is reported missing, the response
+also has `missing: [id]`, and the id is treated as already deleted.
 
 Deleting needs the frame's permission to manage photos. Allow it on the frame
 while pairing, or later: open the app's page, select **Allow deleting

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+- `unframeo.send` refuses a `replace` slot name that ends in a newline. Before,
+  `picture` followed by a newline (as a YAML `>` block gives) was accepted as a
+  different slot from `picture`, so the photo in `picture` was never replaced.
+- README: `unframeo.delete` can also return `missing`; `replaced` is also
+  `null` when the frame has no permission to manage photos or the app is older
+  than 0.2.0; a deleted photo that is on screen stays visible until the
+  slideshow moves on.
+- No change to the app itself: its version follows the integration's.
+
 ## 0.2.0
 
 - Delete photos: the `unframeo.delete` action, and an **Allow deleting photos**

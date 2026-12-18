@@ -144,6 +144,9 @@ acknowledges an id it does not have as if it had deleted it, so this is not a
 count of photos deleted. When a single id is reported missing, the response
 also has `missing: [id]`, and the id is treated as already deleted.
 
+A deleted photo leaves the frame's photo list at once. If it is on screen at
+the time, it stays visible until the slideshow moves on.
+
 Deleting needs the frame's permission to manage photos. Allow it on the frame
 while pairing, or later: open the app's page, select **Allow deleting
 photos**, and approve the request on the frame. A frame never reports a

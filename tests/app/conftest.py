@@ -14,7 +14,7 @@ import pytest
 from unframeo_app.cli import Timeouts, Unframeo
 
 HERE = Path(__file__).parent
-FIXTURES = json.loads((HERE.parent / "fixtures" / "unframeo_7f2a600.json").read_text())
+FIXTURES = json.loads((HERE.parent / "fixtures" / "unframeo_4c5815e.json").read_text())
 
 # Short enough for tests, long enough not to be flaky.
 FAST = Timeouts(

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -36,12 +37,18 @@ def _alive(pid: int) -> bool:
 
 def _info_out(*, view: bool, manage: bool) -> str:
     return (
-        "frame1\n"
-        "  Reached     over the local network at 192.168.1.50:41234\n"
-        "  Name        Kitchen\n"
-        "  Screen      1280 by 800\n"
-        f"  May view    {str(view).lower()}\n"
-        f"  May manage  {str(manage).lower()}\n"
+        json.dumps(
+            {
+                "frame": "frame1",
+                "via": "the local network at 192.168.1.50:41234",
+                "name": "Kitchen",
+                "screen_width": 1280,
+                "screen_height": 800,
+                "may_view": view,
+                "may_manage": manage,
+            }
+        )
+        + "\n"
     )
 
 
@@ -124,7 +131,7 @@ async def test_delete_from_ingress(make_client, fake: Fake) -> None:
         {"ids": [True]},
         {"ids": [1.0]},
         {"ids": [1.5]},
-        {"ids": ["12"]},
+        {"ids": ["12a"]},
         {"ids": [None]},
         {"ids": 12},
         {"ids": "12"},

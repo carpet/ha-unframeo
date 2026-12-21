@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+- List, hide and show photos: the `unframeo.list_photos` (response only),
+  `unframeo.hide` and `unframeo.show` actions, and a photo count sensor per
+  frame. Ids in responses are strings, so large ids are not rounded.
+- `unframeo.delete_sent` deletes photos Home Assistant sent (the last 500 per
+  frame are remembered), optionally only those older than a duration or from
+  one `replace` slot. It skips photos already gone from the frame.
+- `replace` sends file the photo under an id chosen and stored first, so a
+  photo whose answer was lost is deleted with the slot's next send.
+- The app's page has a photo table with previews, and hide, show and delete
+  per photo.
+- A repair issue, with a fix that removes the entry, when the app was
+  reinstalled or refuses the token.
+- unframeo built from commit 4c5815e; the app reads its JSON output for
+  `info`, `send` and `list`.
+
 ## 0.2.1
 
 - `unframeo.send` refuses a `replace` slot name that ends in a newline. Before,

@@ -1,4 +1,5 @@
-"""Coordinators: the app's status every minute, each frame's info hourly."""
+"""Coordinators: the app's status every minute, each frame's info hourly,
+each frame's photo count every 6 hours."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
@@ -19,9 +22,12 @@ from .const import (
     CONF_INFO_INTERVAL,
     DEFAULT_INFO_INTERVAL,
     DOMAIN,
+    MIN_PHOTOS_VERSION,
+    PHOTOS_INTERVAL,
     STATUS_INTERVAL,
 )
-from .slots import Slots
+from .history import SentHistory
+from .slots import Slots, app_too_old
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,12 +43,22 @@ class FrameState:
     last_photo_id: int | None = None
 
 
+@dataclass(frozen=True)
+class PhotoCount:
+    total: int
+    visible: int
+    hidden: int
+    by_kind: dict[str, int]
+
+
 @dataclass
 class UnframeoData:
     api: UnframeoApi
     status: StatusCoordinator
     info: InfoCoordinator
+    photos: PhotosCoordinator
     slots: Slots
+    history: SentHistory
 
 
 type UnframeoConfigEntry = ConfigEntry[UnframeoData]
@@ -67,11 +83,39 @@ class StatusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await self.api.status()
+            data = await self.api.status()
         except InvalidAuth as err:
+            await self._raise_orphan_issue()
             raise UpdateFailed(f"the app refused the API token: {err}") from err
         except UnframeoApiError as err:
             raise UpdateFailed(str(err)) from err
+        ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
+        return data
+
+    @property
+    def _issue_id(self) -> str:
+        return f"orphaned_{self.config_entry.entry_id}"
+
+    async def _raise_orphan_issue(self) -> None:
+        """The token was refused. If the app now has another instance id it
+        was reinstalled and this entry points at nothing (PLAN.md 17.5)."""
+        try:
+            instance_id = (await self.api.instance()).get("instance_id")
+        except UnframeoApiError:
+            instance_id = None  # an app before 0.3.0 cannot say
+        reinstalled = (
+            isinstance(instance_id, str) and instance_id != self.config_entry.unique_id
+        )
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._issue_id,
+            is_fixable=True,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="app_reinstalled" if reinstalled else "token_rejected",
+            translation_placeholders={"title": self.config_entry.title},
+            data={"entry_id": self.config_entry.entry_id},
+        )
 
     def frames(self) -> list[dict[str, Any]]:
         return list((self.data or {}).get("frames") or [])
@@ -146,3 +190,72 @@ class InfoCoordinator(DataUpdateCoordinator[dict[str, FrameState]]):
             else replace(prev, reachable=False)
         )
         self.async_set_updated_data(data)
+
+
+class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
+    """How many photos each frame holds, every 6 hours and shortly after each
+    change Home Assistant makes. None for a frame that could not be listed."""
+
+    config_entry: UnframeoConfigEntry
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: UnframeoConfigEntry,
+        api: UnframeoApi,
+        status: StatusCoordinator,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} photos",
+            update_interval=timedelta(hours=PHOTOS_INTERVAL),
+            request_refresh_debouncer=Debouncer(
+                hass, _LOGGER, cooldown=10, immediate=True
+            ),
+        )
+        self.api = api
+        self.status = status
+
+    async def _async_update_data(self) -> dict[str, PhotoCount | None]:
+        if not self.status.last_update_success:
+            raise UpdateFailed("the unframeo app cannot be reached")
+        if app_too_old((self.status.data or {}).get("version"), MIN_PHOTOS_VERSION):
+            return {}
+        previous = self.data or {}
+        counts: dict[str, PhotoCount | None] = {}
+        for frame in self.status.frames():
+            name = frame["name"]
+            try:
+                body = await self.api.photos(name)
+            except (CannotConnect, InvalidAuth) as err:
+                raise UpdateFailed(str(err)) from err
+            except UnframeoApiError as err:
+                if err.code == "busy":
+                    counts[name] = previous.get(name)
+                else:
+                    _LOGGER.debug("Listing %s failed: %s", name, err)
+                    counts[name] = None
+                continue
+            photos = [p for p in body.get("photos") or [] if isinstance(p, dict)]
+            by_kind: dict[str, int] = {}
+            for p in photos:
+                kind = str(p.get("kind"))
+                by_kind[kind] = by_kind.get(kind, 0) + 1
+            visible = sum(1 for p in photos if p.get("visible") is True)
+            counts[name] = PhotoCount(
+                total=len(photos),
+                visible=visible,
+                hidden=len(photos) - visible,
+                by_kind=by_kind,
+            )
+        return counts
+
+    @callback
+    def async_schedule_refresh(self) -> None:
+        """Refresh soon, after a change Home Assistant made. Debounced, so a
+        run of sends lists the frame once."""
+        self.config_entry.async_create_background_task(
+            self.hass, self.async_request_refresh(), f"{DOMAIN} photo count"
+        )

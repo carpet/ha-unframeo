@@ -1,5 +1,5 @@
 {
-  "_comment": "Output built from unframeo's format strings and error messages at commit 7f2a6007a523052630f75352ab913cad4fa21c21. Each entry names its source line. Values (names, addresses, ids) are synthetic. Real output captured on a frame goes in golden/.",
+  "_comment": "Output built from unframeo's format strings, JSON structs and error messages at commit 4c5815eb314e1fde80805724b7bf7db506bc24b5 (error texts unchanged since 7f2a600). Each entry names its source line. Values (names, addresses, ids) are synthetic. Real output captured on a frame goes in golden/.",
   "pair_ok": {
     "source": "cmd/unframeo/main.go:302, 621-623",
     "exit": 0,
@@ -31,25 +31,25 @@
     "stderr": ""
   },
   "info_local": {
-    "source": "cmd/unframeo/main.go:416, 698-709",
+    "source": "cmd/unframeo/json.go writeJSONInfo; via from main.go:533",
     "exit": 0,
-    "stdout": "frame1\n  Reached     over the local network at 192.168.1.50:41234\n  Name        Kitchen\n  Placement   Kitchen shelf\n  Screen      1280 by 800\n  May view    false\n  May manage  false\n  Max video   1280 by 720\n",
+    "stdout": "{\"frame\":\"frame1\",\"via\":\"the local network at 192.168.1.50:41234\",\"name\":\"Kitchen\",\"placement\":\"Kitchen shelf\",\"screen_width\":1280,\"screen_height\":800,\"may_view\":false,\"may_manage\":false,\"max_video_width\":1280,\"max_video_height\":720}\n",
     "stderr": ""
   },
   "info_relay_minimal": {
-    "source": "cmd/unframeo/main.go:448, 698-709 (no Placement, no Max video)",
+    "source": "cmd/unframeo/json.go writeJSONInfo (placement and max_video omitted when empty); via from main.go:565",
     "exit": 0,
-    "stdout": "frame1\n  Reached     over the relay\n  Name        Kitchen\n  Screen      1280 by 800\n  May view    true\n  May manage  false\n",
+    "stdout": "{\"frame\":\"frame1\",\"via\":\"the relay\",\"name\":\"Kitchen\",\"screen_width\":1280,\"screen_height\":800,\"may_view\":true,\"may_manage\":false}\n",
     "stderr": ""
   },
   "send_ok": {
-    "source": "cmd/unframeo/main.go:744",
+    "source": "cmd/unframeo/json.go writeJSONSent; main.go:891-895",
     "exit": 0,
-    "stdout": "Sent /tmp/unframeo-upload/photo.jpg to frame1 as 1765190400123.\n",
+    "stdout": "{\"frame\":\"frame1\",\"path\":\"/tmp/unframeo-upload/photo.jpg\",\"id\":\"1765190400123\"}\n",
     "stderr": ""
   },
   "send_ok_no_id": {
-    "source": "synthetic: exit 0 without a Sent line, to guard against format drift",
+    "source": "synthetic: exit 0 without a JSON result, to guard against format drift",
     "exit": 0,
     "stdout": "",
     "stderr": ""
@@ -196,5 +196,66 @@
     "stdout_before": "Asked frame1 for permission to manage photos. Approve it on the frame; waiting up to 2m0s.\n",
     "stdout": "",
     "stderr": "unframeo: frameo: the frame refused the request to manage photos: this client is not authorised\n"
+  },
+  "list_ok": {
+    "source": "cmd/unframeo/json.go writeJSONList; kinds from main.go:950-961. Ids: one HA-sent, one phone-app (negative), one above 2^53",
+    "exit": 0,
+    "stdout": "[{\"media_id\":\"1765190400123\",\"type\":0,\"kind\":\"photo\",\"capture_date_ms\":1765188000000,\"receive_date_ms\":1765190400500,\"is_visible\":true},{\"media_id\":\"-4611686018427387904\",\"type\":0,\"kind\":\"photo\",\"capture_date_ms\":0,\"receive_date_ms\":1765000000000,\"is_visible\":false},{\"media_id\":\"9007199254740993\",\"type\":1,\"kind\":\"video\",\"capture_date_ms\":1765100000000,\"receive_date_ms\":1765100000001,\"is_visible\":true}]\n",
+    "stderr": ""
+  },
+  "list_empty": {
+    "source": "cmd/unframeo/json.go writeJSONList with no items (make(..., 0) encodes as [])",
+    "exit": 0,
+    "stdout": "[]\n",
+    "stderr": ""
+  },
+  "list_missing_permission": {
+    "source": "internal/frameo/media.go:619 frameError(\"the media listing\"); errors.go:24, 41; main.go hint",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the media listing: this pairing may not do that; approve the client on the frame itself\n  ask for it with \"unframeo permission view\" or \"unframeo permission manage\", and approve it on the frame\n"
+  },
+  "hide_ok": {
+    "source": "cmd/unframeo/main.go:1226-1230",
+    "exit": 0,
+    "stdout": "Hid 2 item(s) on frame1.\n",
+    "stderr": ""
+  },
+  "show_ok": {
+    "source": "cmd/unframeo/main.go:1226-1230",
+    "exit": 0,
+    "stdout": "Showed 2 item(s) on frame1.\n",
+    "stderr": ""
+  },
+  "hide_missing_permission": {
+    "source": "internal/frameo/media.go:648 awaitAck(\"the visibility change\"); errors.go:24, 41",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: frameo: the frame refused the visibility change: this pairing may not do that; approve the client on the frame itself\n  ask for it with \"unframeo permission view\" or \"unframeo permission manage\", and approve it on the frame\n"
+  },
+  "get_preview_ok": {
+    "source": "cmd/unframeo/main.go:1071-1080, 1135-1152 (file name), 1262-1263 (variant preview). write_files is for the fake binary: files it creates in -out",
+    "exit": 0,
+    "stdout": "Saved OUT/2025-12-08_100000_1765190400123_preview.jpg from frame1, 570x380, 4 bytes.\nSaved OUT/n4611686018427387904_preview.jpg from frame1, 570x380, 4 bytes.\n",
+    "stderr": "",
+    "write_files": {
+      "2025-12-08_100000_1765190400123_preview.jpg": "ffd8ffe0",
+      "n4611686018427387904_preview.jpg": "ffd8ffe1"
+    }
+  },
+  "get_preview_partial": {
+    "source": "cmd/unframeo/main.go:1052-1056, 1083-1085: a photo that cannot be fetched is skipped and the run exits 1",
+    "exit": 1,
+    "stdout": "Saved OUT/2025-12-08_100000_1765190400123_preview.jpg from frame1, 570x380, 4 bytes.\n",
+    "stderr": "unframeo: photo 42: frameo: the frame refused the photo: the frame has no photo with that id\nunframeo: 1 of 2 photo(s) could not be fetched\n",
+    "write_files": {
+      "2025-12-08_100000_1765190400123_preview.jpg": "ffd8ffe0"
+    }
+  },
+  "get_preview_none": {
+    "source": "as get_preview_partial, with nothing fetched",
+    "exit": 1,
+    "stdout": "",
+    "stderr": "unframeo: photo 42: frameo: the frame refused the photo: the frame has no photo with that id\nunframeo: 1 of 1 photo(s) could not be fetched\n"
   }
 }

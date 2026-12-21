@@ -33,6 +33,17 @@ INFO_LOCAL = {
 }
 
 
+def photo(photo_id: int, *, visible: bool = True, kind: str = "photo") -> dict:
+    """One photo as the app's /api/photos gives it."""
+    return {
+        "id": str(photo_id),
+        "kind": kind,
+        "taken": "2026-12-08T10:00:00+00:00",
+        "received": "2026-12-08T10:40:00+00:00",
+        "visible": visible,
+    }
+
+
 def status_body(
     frames: list[str] | None = None,
     *,
@@ -96,6 +107,16 @@ class FakeApp:
     info_calls: list[str | None] = field(default_factory=list)
     # When set, info requests wait for it before answering.
     info_gate: asyncio.Event | None = None
+    # Photos: what /api/photos lists, queued errors, and the frames asked.
+    photos: list[dict[str, Any]] = field(default_factory=list)
+    photos_errors: list[web.Response] = field(default_factory=list)
+    photos_calls: list[str | None] = field(default_factory=list)
+    # Hide and show: request bodies received, and queued error responses.
+    hides: list[dict[str, Any]] = field(default_factory=list)
+    shows: list[dict[str, Any]] = field(default_factory=list)
+    visibility_errors: list[web.Response] = field(default_factory=list)
+    # /api/instance: the id it reports, or None for an app without it (404).
+    instance_id: str | None = INSTANCE_ID
     # Extra routes for URL sending, path -> handler.
     files: dict[str, Any] = field(default_factory=dict)
     server: TestServer | None = None
@@ -142,7 +163,8 @@ class FakeApp:
             await self.send_gate.wait()
         if self.send_errors:
             return self.send_errors.pop(0)
-        photo_id = PHOTO_ID + self.sent_count
+        # A chosen id is used as given, as unframeo's -id does.
+        photo_id = int(fields["id"]) if "id" in fields else PHOTO_ID + self.sent_count
         self.sent_count += 1
         return web.json_response(
             {"id": photo_id, "frame": fields.get("frame") or self.send_frame}
@@ -159,6 +181,40 @@ class FakeApp:
             {"requested": len(body["ids"]), "frame": body.get("frame") or "frame1"}
         )
 
+    async def handle_photos(self, request: web.Request) -> web.Response:
+        if not self._authorised(request):
+            return error("unauthorised", 401)
+        self.photos_calls.append(request.query.get("frame"))
+        if self.photos_errors:
+            return self.photos_errors.pop(0)
+        return web.json_response(
+            {"frame": request.query.get("frame") or "frame1", "photos": self.photos}
+        )
+
+    async def _visibility(
+        self, request: web.Request, bodies: list[dict[str, Any]]
+    ) -> web.Response:
+        if not self._authorised(request):
+            return error("unauthorised", 401)
+        body = await request.json()
+        bodies.append(body)
+        if self.visibility_errors:
+            return self.visibility_errors.pop(0)
+        return web.json_response(
+            {"requested": len(body["ids"]), "frame": body.get("frame") or "frame1"}
+        )
+
+    async def handle_hide(self, request: web.Request) -> web.Response:
+        return await self._visibility(request, self.hides)
+
+    async def handle_show(self, request: web.Request) -> web.Response:
+        return await self._visibility(request, self.shows)
+
+    async def handle_instance(self, request: web.Request) -> web.Response:
+        if self.instance_id is None:
+            return web.Response(status=404, text="404: Not Found")
+        return web.json_response({"instance_id": self.instance_id})
+
     def deleted_ids(self) -> list[int]:
         """Every id asked for, in order, across all delete calls."""
         return [i for body in self.deletes for i in body["ids"]]
@@ -172,6 +228,10 @@ class FakeApp:
         app.router.add_get("/api/info", self.handle_info)
         app.router.add_post("/api/send", self.handle_send)
         app.router.add_post("/api/delete", self.handle_delete)
+        app.router.add_get("/api/photos", self.handle_photos)
+        app.router.add_post("/api/hide", self.handle_hide)
+        app.router.add_post("/api/show", self.handle_show)
+        app.router.add_get("/api/instance", self.handle_instance)
         app.router.add_get("/files/{name}", self.handle_file)
         return app
 

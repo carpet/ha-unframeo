@@ -1,8 +1,9 @@
 """Runs the unframeo CLI, one command at a time, and reads its output.
 
-unframeo has no machine-readable output, so this parses the text it prints at
-the pinned commit. Exit 0 without the expected line is treated as an error,
-so a change in upstream's wording fails loudly instead of being misread.
+info, send and list are run with -json. The other commands print only text,
+which is parsed as printed at the pinned commit. Exit 0 without the expected
+output is treated as an error, so a change upstream fails loudly instead of
+being misread.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import asyncio
 from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 import json
 import logging
 from pathlib import Path
@@ -42,14 +44,18 @@ _ERROR_CODES: tuple[tuple[str, str], ...] = (
     ("config: no configuration at", "not_paired"),
 )
 
-# The sent path is the app's own upload path, which has no spaces, so a frame
-# name containing " to " is not split at the wrong place.
-_SENT = re.compile(r"^Sent \S+ to (?P<frame>.+) as (?P<id>\d+)\.$", re.MULTILINE)
 _PAIRED = re.compile(r"^Paired with (?P<frame>.+)\.$", re.MULTILINE)
-_INFO_LINE = re.compile(r"^  (?P<key>[A-Z][a-z]+(?: [a-z]+)?) +(?P<value>.*)$")
-_SIZE = re.compile(r"^(\d+) by (\d+)$")
-_LOCAL = re.compile(r"^over the local network at (?P<address>\S+)$")
+_LOCAL = re.compile(r"^the local network at (?P<address>\S+)$")
+_RELAY = "the relay"
 _REMOVED = re.compile(r"^Removed (?P<n>\d+) item\(s\) from .+\.$", re.MULTILINE)
+_HID = re.compile(r"^Hid (?P<n>\d+) item\(s\) on .+\.$", re.MULTILINE)
+_SHOWED = re.compile(r"^Showed (?P<n>\d+) item\(s\) on .+\.$", re.MULTILINE)
+# get names a preview [<date>_<time>_]<id>_preview.<ext>, with a negative id
+# written as n<digits> (main.go photoFileName).
+_PREVIEW = re.compile(r"(?:^|_)(?P<id>n?\d+)_preview\.[A-Za-z0-9]+$")
+_ID_TEXT = re.compile(r"^-?\d+\Z")
+MIN_ID = -(2**63)
+MAX_ID = 2**63 - 1
 _ASKED = "Asked "
 _ALREADY = "already lets this client manage photos."
 _GRANTED = re.compile(r"^Granted\.$", re.MULTILINE)
@@ -75,6 +81,9 @@ class Timeouts:
     pair: float = 60
     discover: float = 30
     delete: float = 180  # 120 s acknowledgement wait plus the connection
+    visibility: float = 180  # hide and show wait for the same kind of ack
+    list: float = 60
+    preview: float = 120  # up to 20 photos, each waited for 6 s by default
     permission: float = 120  # how long the prompt waits on the frame
     local: float = 30  # name and forget: no connection
     kill_margin: float = 30
@@ -114,6 +123,26 @@ class SendResult:
     frame: str
 
 
+@dataclass(frozen=True)
+class Photo:
+    id: int
+    kind: str
+    taken: datetime | None
+    received: datetime | None
+    visible: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        # Ids can exceed what a JavaScript number holds, so they go out as
+        # strings, as unframeo gives them.
+        return {
+            "id": str(self.id),
+            "kind": self.kind,
+            "taken": self.taken.isoformat() if self.taken else None,
+            "received": self.received.isoformat() if self.received else None,
+            "visible": self.visible,
+        }
+
+
 def classify_error(stderr: str) -> str:
     for needle, code in _ERROR_CODES:
         if needle in stderr:
@@ -137,59 +166,120 @@ def _error_message(stderr: str, returncode: int) -> str:
     return "\n".join(tail)
 
 
-def _bool(value: str) -> bool:
-    if value not in ("true", "false"):
-        raise UnframeoError("failed", f"unexpected info value {value!r}")
-    return value == "true"
-
-
-def _size(value: str) -> tuple[int, int]:
-    m = _SIZE.match(value)
-    if not m:
-        raise UnframeoError("failed", f"unexpected info size {value!r}")
-    return int(m.group(1)), int(m.group(2))
-
-
-def parse_info(text: str) -> FrameInfo:
+def _json_line(text: str, what: str) -> Any:
+    """The last non-blank line of the output, as JSON."""
     lines = [line for line in text.splitlines() if line.strip()]
-    if len(lines) < 2 or lines[0].startswith(" "):
-        raise UnframeoError("failed", "unframeo info printed something unexpected")
-    fields: dict[str, str] = {}
-    for line in lines[1:]:
-        m = _INFO_LINE.match(line)
-        if m:
-            fields[m.group("key")] = m.group("value").strip()
+    if not lines:
+        raise UnframeoError("failed", f"unframeo {what} printed nothing")
     try:
-        reached = fields["Reached"]
-        local = _LOCAL.match(reached)
-        if local:
-            reached_over, address = "local", local.group("address")
-        elif reached == "over the relay":
-            reached_over, address = "relay", None
-        else:
-            raise UnframeoError("failed", f"unexpected info route {reached!r}")
-        return FrameInfo(
-            frame=lines[0],
-            reached_over=reached_over,
-            address=address,
-            name=fields["Name"],
-            placement=fields.get("Placement"),
-            screen=_size(fields["Screen"]),
-            may_view=_bool(fields["May view"]),
-            may_manage=_bool(fields["May manage"]),
-            max_video=_size(fields["Max video"]) if "Max video" in fields else None,
-        )
-    except KeyError as err:
+        return json.loads(lines[-1])
+    except ValueError:
         raise UnframeoError(
-            "failed", f"unframeo info printed no {err.args[0]} line"
+            "failed", f"unframeo {what} printed something unexpected"
         ) from None
 
 
+def _typed(data: dict[str, Any], key: str, kind: type, what: str) -> Any:
+    value = data.get(key)
+    # bool is an int subclass, so it must not pass as a number.
+    if type(value) is not kind:
+        raise UnframeoError("failed", f"unframeo {what} gave no valid {key}")
+    return value
+
+
+def _id(value: Any) -> int | None:
+    """A photo id as unframeo's JSON gives it: a decimal string in int64."""
+    if not isinstance(value, str) or not _ID_TEXT.match(value):
+        return None
+    number = int(value)
+    return number if MIN_ID <= number <= MAX_ID else None
+
+
+def _ms(value: int) -> datetime | None:
+    if value <= 0:
+        return None  # the frame reports no date as 0
+    return datetime.fromtimestamp(value // 1000, UTC) + timedelta(
+        milliseconds=value % 1000
+    )
+
+
+def parse_info(text: str) -> FrameInfo:
+    data = _json_line(text, "info")
+    if not isinstance(data, dict):
+        raise UnframeoError("failed", "unframeo info printed something unexpected")
+    via = _typed(data, "via", str, "info")
+    local = _LOCAL.match(via)
+    if local:
+        reached_over, address = "local", local.group("address")
+    elif via == _RELAY:
+        reached_over, address = "relay", None
+    else:
+        raise UnframeoError("failed", f"unexpected info route {via!r}")
+    max_video = None
+    if "max_video_width" in data or "max_video_height" in data:
+        max_video = (
+            _typed(data, "max_video_width", int, "info"),
+            _typed(data, "max_video_height", int, "info"),
+        )
+    placement = data.get("placement")
+    return FrameInfo(
+        frame=_typed(data, "frame", str, "info"),
+        reached_over=reached_over,
+        address=address,
+        name=_typed(data, "name", str, "info"),
+        placement=placement if isinstance(placement, str) and placement else None,
+        screen=(
+            _typed(data, "screen_width", int, "info"),
+            _typed(data, "screen_height", int, "info"),
+        ),
+        may_view=_typed(data, "may_view", bool, "info"),
+        may_manage=_typed(data, "may_manage", bool, "info"),
+        max_video=max_video,
+    )
+
+
 def parse_sent(text: str) -> SendResult | None:
-    m = _SENT.search(text)
+    try:
+        data = _json_line(text, "send")
+    except UnframeoError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("frame"), str):
+        return None
+    photo_id = _id(data.get("id"))
+    if photo_id is None:
+        return None
+    return SendResult(id=photo_id, frame=data["frame"])
+
+
+def parse_list(text: str) -> list[Photo]:
+    data = _json_line(text, "list")
+    if not isinstance(data, list):
+        raise UnframeoError("failed", "unframeo list printed something unexpected")
+    photos: list[Photo] = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise UnframeoError("failed", "unframeo list printed something unexpected")
+        photo_id = _id(item.get("media_id"))
+        if photo_id is None:
+            raise UnframeoError("failed", "unframeo list gave no valid media_id")
+        photos.append(
+            Photo(
+                id=photo_id,
+                kind=_typed(item, "kind", str, "list"),
+                taken=_ms(_typed(item, "capture_date_ms", int, "list")),
+                received=_ms(_typed(item, "receive_date_ms", int, "list")),
+                visible=_typed(item, "is_visible", bool, "list"),
+            )
+        )
+    return photos
+
+
+def _preview_id(name: str) -> int | None:
+    m = _PREVIEW.search(name)
     if not m:
         return None
-    return SendResult(id=int(m.group("id")), frame=m.group("frame"))
+    text = m.group("id")
+    return -int(text[1:]) if text.startswith("n") else int(text)
 
 
 def _duration(seconds: float) -> str:
@@ -298,6 +388,7 @@ class Unframeo:
             timeout=self.timeouts.info,
             frame=frame,
             poll=poll,
+            extra_flags=["-json"],
         )
         return parse_info(stdout)
 
@@ -308,9 +399,14 @@ class Unframeo:
         frame: str | None = None,
         caption: str | None = None,
         fit: bool = False,
+        photo_id: int | None = None,
     ) -> SendResult:
+        """Send one photo. `photo_id` files it under that id rather than a
+        fresh one; ids must not be reused (upstream README)."""
         self._require_config()
-        extra: list[str] = []
+        extra: list[str] = ["-json"]
+        if photo_id is not None:
+            extra += ["-id", str(photo_id)]
         if caption:
             extra += ["-caption", caption]
         if fit:
@@ -348,6 +444,75 @@ class Unframeo:
                 "failed", "unframeo reported success but printed no Removed line"
             )
         return int(m.group("n"))
+
+    async def list(self, frame: str | None = None) -> list[Photo]:
+        """The photos on the frame. Needs the frame's permission to view."""
+        self._require_config()
+        stdout = await self._run(
+            "list",
+            [],
+            connect=True,
+            timeout=self.timeouts.list,
+            frame=frame,
+            extra_flags=["-json"],
+        )
+        return parse_list(stdout)
+
+    async def hide(self, ids: list[int], frame: str | None = None) -> int:
+        return await self._visibility("hide", _HID, ids, frame)
+
+    async def show(self, ids: list[int], frame: str | None = None) -> int:
+        return await self._visibility("show", _SHOWED, ids, frame)
+
+    async def _visibility(
+        self, command: str, done: re.Pattern[str], ids: list[int], frame: str | None
+    ) -> int:
+        self._require_config()
+        stdout = await self._run(
+            command,
+            [str(i) for i in ids],
+            connect=True,
+            timeout=self.timeouts.visibility,
+            frame=frame,
+        )
+        m = done.search(stdout)
+        if not m:
+            raise UnframeoError(
+                "failed", f"unframeo {command} reported success but printed no count"
+            )
+        return int(m.group("n"))
+
+    async def previews(
+        self, ids: list[int], out_dir: Path, frame: str | None = None
+    ) -> dict[int, Path]:
+        """Fetch the frame's preview copies into `out_dir`, one connection for
+        all. Returns the files that arrived, by id. unframeo exits non-zero
+        when any photo could not be fetched, so that is only an error when
+        none arrived."""
+        self._require_config()
+        error: UnframeoError | None = None
+        try:
+            await self._run(
+                "get",
+                [str(i) for i in ids],
+                connect=True,
+                timeout=self.timeouts.preview,
+                frame=frame,
+                extra_flags=["-size", "preview", "-out", str(out_dir)],
+            )
+        except UnframeoError as err:
+            if err.code in ("busy", "timeout"):
+                raise
+            error = err
+        wanted = set(ids)
+        found: dict[int, Path] = {}
+        for path in sorted(Path(out_dir).iterdir()):
+            photo_id = _preview_id(path.name)
+            if photo_id in wanted and path.is_file():
+                found[photo_id] = path
+        if error is not None and not found:
+            raise error
+        return found
 
     async def permission_manage(
         self,

@@ -9,12 +9,16 @@ from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
+    SensorStateClass,
 )
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .coordinator import UnframeoConfigEntry
+from .const import DOMAIN
+from .coordinator import PhotoCount, PhotosCoordinator, UnframeoConfigEntry
 from .entity import FrameEntity
 from .platform import async_track_frames
 
@@ -25,12 +29,14 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     info = entry.runtime_data.info
+    photos = entry.runtime_data.photos
     async_track_frames(
         entry,
         async_add_entities,
         lambda frame: [
             LastSentSensor(info, frame, "last_sent"),
             ReachedOverSensor(info, frame, "reached_over"),
+            PhotoCountSensor(photos, frame),
         ],
     )
 
@@ -78,3 +84,44 @@ class ReachedOverSensor(FrameEntity, SensorEntity):
     @property
     def native_value(self) -> str | None:
         return self.frame_state.reached_over
+
+
+class PhotoCountSensor(CoordinatorEntity[PhotosCoordinator], SensorEntity):
+    """How many photos the frame holds, all senders included, with the
+    visible and hidden counts and a count per kind as attributes.
+    Unavailable when the frame cannot be listed (it needs the permission to
+    view photos) or the app is older than 0.3.0."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "photos"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: PhotosCoordinator, frame: dict) -> None:
+        super().__init__(coordinator)
+        self._frame_name: str = frame["name"]
+        self._attr_unique_id = f"{frame['peer_id']}_photos"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, frame["peer_id"])},
+            name=frame["name"],
+            manufacturer="Frameo",
+        )
+
+    @property
+    def _count(self) -> PhotoCount | None:
+        return (self.coordinator.data or {}).get(self._frame_name)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._count is not None
+
+    @property
+    def native_value(self) -> int | None:
+        count = self._count
+        return count.total if count else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        count = self._count
+        if count is None:
+            return {}
+        return {**count.by_kind, "visible": count.visible, "hidden": count.hidden}

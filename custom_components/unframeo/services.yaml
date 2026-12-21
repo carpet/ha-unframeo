@@ -39,3 +39,46 @@ delete:
       example: 1765190400123
       selector:
         object:
+list_photos:
+  fields:
+    frame:
+      selector:
+        device:
+          integration: unframeo
+hide:
+  fields:
+    frame:
+      selector:
+        device:
+          integration: unframeo
+    ids:
+      required: true
+      example: 1765190400123
+      selector:
+        object:
+show:
+  fields:
+    frame:
+      selector:
+        device:
+          integration: unframeo
+    ids:
+      required: true
+      example: 1765190400123
+      selector:
+        object:
+delete_sent:
+  fields:
+    frame:
+      selector:
+        device:
+          integration: unframeo
+    older_than:
+      example: "48:00:00"
+      selector:
+        duration:
+          enable_day: true
+    slot:
+      example: doorbell
+      selector:
+        text:

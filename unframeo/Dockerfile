@@ -4,7 +4,7 @@ ARG BUILD_FROM=ghcr.io/home-assistant/base-python:3.14-alpine3.23-2026.11.1
 # unframeo publishes no image, so it is built from a pinned commit. The Go
 # stage runs on the build machine and cross-compiles for the target.
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS unframeo
-ARG UNFRAMEO_REF=7f2a6007a523052630f75352ab913cad4fa21c21
+ARG UNFRAMEO_REF=4c5815eb314e1fde80805724b7bf7db506bc24b5
 ARG TARGETARCH
 RUN apk add --no-cache git
 WORKDIR /src

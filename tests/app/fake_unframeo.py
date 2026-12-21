@@ -6,7 +6,9 @@ command), logs what it was called with, and replays a scripted response.
 
 FAKE_UNFRAMEO_SCENARIO points at a JSON file mapping a command name (or
 "default") to a response: {stdout_before, stdout, stderr, stdout_hex,
-stderr_hex, exit, sleep, write_config}. stdout_before is printed and flushed
+stderr_hex, exit, sleep, write_config, write_files}. write_files maps file
+names to hex content, created in the -out directory; "OUT" in stdout is
+replaced by that directory. stdout_before is printed and flushed
 before the sleep, like a line unframeo prints while it waits. FAKE_UNFRAMEO_LOG points at a file that gets one JSON line per
 call: argv, command, args, pid, and the mtime of each send source.
 """
@@ -17,8 +19,20 @@ from pathlib import Path
 import sys
 import time
 
-VALUE_FLAGS = {"-config", "-net", "-discover", "-timeout", "-frame", "-caption"}
-BOOL_FLAGS = {"-fit", "-v", "-single-segment"}
+VALUE_FLAGS = {
+    "-config",
+    "-net",
+    "-discover",
+    "-timeout",
+    "-frame",
+    "-caption",
+    "-id",
+    "-taken",
+    "-size",
+    "-out",
+    "-wait",
+}
+BOOL_FLAGS = {"-fit", "-v", "-single-segment", "-json"}
 
 
 def main() -> int:
@@ -62,9 +76,12 @@ def main() -> int:
         path = Path(str(flags["-config"]))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(response["write_config"]))
+    out_dir = str(flags.get("-out", ""))
+    for name, content in response.get("write_files", {}).items():
+        Path(out_dir, name).write_bytes(bytes.fromhex(content))
     if "stdout_hex" in response:
         sys.stdout.buffer.write(bytes.fromhex(response["stdout_hex"]))
-    sys.stdout.write(response.get("stdout", ""))
+    sys.stdout.write(response.get("stdout", "").replace("OUT", out_dir))
     sys.stderr.write(response.get("stderr", ""))
     sys.stderr.flush()
     if "stderr_hex" in response:

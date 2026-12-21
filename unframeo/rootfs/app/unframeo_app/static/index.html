@@ -18,6 +18,12 @@
   .muted { opacity: 0.7; font-size: 0.9rem; }
   .error { color: #c62828; }
   .ok { color: #2e7d32; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  th, td { text-align: left; padding: 0.25rem 0.3rem; border-bottom: 1px solid #8883; vertical-align: middle; }
+  td img { width: 64px; height: 48px; object-fit: cover; border-radius: 3px; background: #8882; display: block; }
+  td button { margin: 0 0.2rem 0 0; padding: 0.2rem 0.5rem; }
+  tr.hidden-photo img { opacity: 0.4; }
+  select { font: inherit; padding: 0.3rem; }
 </style>
 </head>
 <body>
@@ -41,6 +47,23 @@
   <button id="permission-cancel" type="button" hidden>Cancel</button>
   <p class="muted">While a request waits on the frame, sends and deletes wait
   for it (up to about two and a half minutes).</p>
+</section>
+
+<section>
+  <h2>Photos on the frame</h2>
+  <p class="muted">Lists every photo on the frame, including those other people
+  sent. Listing needs the frame's permission to view photos; hiding, showing and
+  deleting need the permission to manage them. Deleting is final. Each action
+  connects to the frame, and sends wait while it runs.</p>
+  <label id="photos-frame-label" hidden>Frame <select id="photos-frame"></select></label>
+  <button id="photos-load" type="button">Load photos</button>
+  <button id="photos-delete" type="button" hidden disabled>Delete selected</button>
+  <p id="photos-summary" class="muted" role="status"></p>
+  <table id="photos-table" hidden>
+    <thead><tr><th><input id="photos-all" type="checkbox" aria-label="Select all"></th>
+      <th>Preview</th><th>Kind</th><th>Taken</th><th>Received</th><th></th></tr></thead>
+    <tbody id="photos-body"></tbody>
+  </table>
 </section>
 
 <section>
@@ -267,8 +290,180 @@ $("discover").addEventListener("click", async () => {
   }
 });
 
+// Photos
+
+let photosFrame = null;  // the frame the table shows, or null for the default
+const previewQueue = [];
+let previewBusy = false;
+
+function frameQuery() {
+  return photosFrame ? "?frame=" + encodeURIComponent(photosFrame) : "";
+}
+
+function when(iso) {
+  return iso ? new Date(iso).toLocaleString() : "";
+}
+
+function selectedIds() {
+  return [...$("photos-body").querySelectorAll("input:checked")].map((c) => c.value);
+}
+
+function updateDeleteButton() {
+  const n = selectedIds().length;
+  $("photos-delete").disabled = n === 0;
+  $("photos-delete").textContent = n ? "Delete selected (" + n + ")" : "Delete selected";
+}
+
+const previewObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    previewObserver.unobserve(entry.target);
+    previewQueue.push(entry.target);
+  }
+  loadPreviews();
+});
+
+// Previews are fetched 20 at a time, one request after another, so the frame
+// is asked once per batch and a send never waits behind more than one.
+async function loadPreviews() {
+  if (previewBusy || !previewQueue.length) return;
+  previewBusy = true;
+  try {
+    while (previewQueue.length) {
+      const imgs = previewQueue.splice(0, 20);
+      const ids = imgs.map((img) => img.dataset.id);
+      const data = { ids };
+      if (photosFrame) data.frame = photosFrame;
+      let available = [];
+      try {
+        available = (await post("api/previews", data)).available;
+      } catch (e) {
+        say("Previews: " + e.message, false);
+      }
+      for (const img of imgs) {
+        if (available.includes(img.dataset.id)) {
+          img.src = "api/photos/" + img.dataset.id + "/preview" + frameQuery();
+        } else {
+          img.alt = "no preview";
+        }
+      }
+    }
+  } finally {
+    previewBusy = false;
+  }
+}
+
+function photoRow(photo) {
+  const tr = document.createElement("tr");
+  if (!photo.visible) tr.className = "hidden-photo";
+  const pick = document.createElement("input");
+  pick.type = "checkbox";
+  pick.value = photo.id;
+  pick.setAttribute("aria-label", "Select photo " + photo.id);
+  pick.addEventListener("change", updateDeleteButton);
+  const img = document.createElement("img");
+  img.alt = "";
+  img.loading = "lazy";
+  img.dataset.id = photo.id;
+  previewObserver.observe(img);
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.textContent = photo.visible ? "Hide" : "Show";
+  toggle.addEventListener("click", () =>
+    photoAction(photo.visible ? "api/hide" : "api/show", [photo.id]));
+  const del = document.createElement("button");
+  del.type = "button";
+  del.textContent = "Delete";
+  del.addEventListener("click", () => deletePhotos([photo.id]));
+  const cells = [pick, img, photo.kind + (photo.visible ? "" : " (hidden)"),
+    when(photo.taken), when(photo.received)];
+  for (const content of cells) {
+    const td = document.createElement("td");
+    td.append(content);
+    tr.append(td);
+  }
+  const actions = document.createElement("td");
+  actions.append(toggle, del);
+  tr.append(actions);
+  return tr;
+}
+
+async function loadPhotos() {
+  $("photos-summary").textContent = "Asking the frame…";
+  previewQueue.length = 0;
+  previewObserver.disconnect();
+  try {
+    const result = await call("api/photos" + frameQuery());
+    const body = $("photos-body");
+    body.replaceChildren(...result.photos.map(photoRow));
+    const hidden = result.photos.filter((p) => !p.visible).length;
+    $("photos-summary").textContent = (result.frame ? result.frame + ": " : "")
+      + result.photos.length + " photo(s)" + (hidden ? ", " + hidden + " hidden" : "") + ".";
+    $("photos-table").hidden = result.photos.length === 0;
+    $("photos-delete").hidden = result.photos.length === 0;
+    $("photos-all").checked = false;
+    updateDeleteButton();
+  } catch (e) {
+    $("photos-summary").textContent = "";
+    say(e.message, false);
+  }
+}
+
+async function photoAction(path, ids) {
+  const data = { ids };
+  if (photosFrame) data.frame = photosFrame;
+  try {
+    await post(path, data);
+  } catch (e) {
+    say(e.message, false);
+  }
+  loadPhotos();
+}
+
+function deletePhotos(ids) {
+  const what = ids.length === 1 ? "this photo" : ids.length + " photos";
+  if (!confirm("Delete " + what + " from the frame? This cannot be undone.")) return;
+  return photoAction("api/delete", ids);
+}
+
+$("photos-load").addEventListener("click", loadPhotos);
+$("photos-delete").addEventListener("click", () => {
+  const ids = selectedIds();
+  // The app takes at most 100 ids per request.
+  if (ids.length > 100) { say("Select at most 100 photos at a time.", false); return; }
+  deletePhotos(ids);
+});
+$("photos-all").addEventListener("change", (ev) => {
+  for (const c of $("photos-body").querySelectorAll("input[type=checkbox]")) c.checked = ev.target.checked;
+  updateDeleteButton();
+});
+$("photos-frame").addEventListener("change", (ev) => {
+  photosFrame = ev.target.value || null;
+  $("photos-table").hidden = true;
+  $("photos-delete").hidden = true;
+  $("photos-summary").textContent = "";
+});
+
+async function fillFrameChoice() {
+  try {
+    const status = await call("api/status");
+    const select = $("photos-frame");
+    select.replaceChildren();
+    for (const frame of status.frames) {
+      const opt = document.createElement("option");
+      opt.value = frame.name;
+      opt.textContent = frame.name;
+      select.append(opt);
+    }
+    $("photos-frame-label").hidden = status.frames.length < 2;
+    photosFrame = status.frames.length > 1 ? (status.default_frame || status.frames[0].name) : null;
+    if (photosFrame) select.value = photosFrame;
+  } catch (e) { /* refresh() reports it */ }
+}
+
 refresh();
 pollPermission();
+fillFrameChoice();
 </script>
 </body>
 </html>

@@ -10,6 +10,7 @@ import hmac
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 from aiohttp import BodyPartReader, web
 
 from .cli import Unframeo, UnframeoError
+from .previews import PreviewCache
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,10 +28,12 @@ MAX_FIELD = 4096
 MAX_TAKEN_MS = 253_402_300_799_999
 RETRY_AFTER = 5
 MAX_DELETE = 100
+MAX_PREVIEWS = 20
 # unframeo parses ids as int64; phone-app photos have negative ids (step 0).
 MIN_ID = -(2**63)
 MAX_ID = 2**63 - 1
 INGRESS_IP = "172.30.32.2"
+_ID_TEXT = re.compile(r"^-?[0-9]+\Z")
 STATIC = Path(__file__).parent / "static"
 
 # The same table unframeo uses for URLs (download.go), so an upload is filed
@@ -93,6 +97,7 @@ UNFRAMEO: web.AppKey[Unframeo] = web.AppKey("unframeo", Unframeo)
 SETTINGS: web.AppKey[dict[str, Any]] = web.AppKey("settings", dict)
 PERMISSION: web.AppKey[Permission] = web.AppKey("permission", Permission)
 MANAGE: web.AppKey[ManageCache] = web.AppKey("manage", ManageCache)
+PREVIEWS: web.AppKey[PreviewCache] = web.AppKey("previews", PreviewCache)
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -126,6 +131,8 @@ async def _auth(request: web.Request, handler: Handler) -> web.StreamResponse:
         request["ingress"] = True
         return await handler(request)
     request["ingress"] = False
+    if request.path == "/api/instance":
+        return await handler(request)  # says only which install this is
     header = request.headers.get("Authorization", "")
     scheme, _, supplied = header.partition(" ")
     if scheme != "Bearer" or not hmac.compare_digest(
@@ -171,19 +178,28 @@ def _frame_name(unframeo: Unframeo, frame: str | None) -> str | None:
     return frames[0]["name"] if len(frames) == 1 else None
 
 
-def _ids(body: dict[str, Any]) -> list[int]:
+def _id(value: Any) -> int:
+    """A photo id: an integer, or a decimal string of one, since ids can
+    exceed what a JavaScript number holds."""
+    # bool is an int subclass, and 1.0 is not an id either.
+    if isinstance(value, str) and _ID_TEXT.match(value):
+        value = int(value)
+    if type(value) is not int or value == 0 or not MIN_ID <= value <= MAX_ID:
+        raise ApiError("bad_request", "each id must be a non-zero 64-bit integer")
+    return value
+
+
+def _ids(body: dict[str, Any], limit: int = MAX_DELETE) -> list[int]:
     ids = body.get("ids")
     if not isinstance(ids, list) or not ids:
         raise ApiError("bad_request", "ids must be a non-empty list of photo ids")
-    if len(ids) > MAX_DELETE:
-        raise ApiError("bad_request", f"at most {MAX_DELETE} ids at a time")
+    if len(ids) > limit:
+        raise ApiError("bad_request", f"at most {limit} ids at a time")
     result: list[int] = []
     for value in ids:
-        # bool is an int subclass, and 1.0 is not an id either.
-        if type(value) is not int or value == 0 or not MIN_ID <= value <= MAX_ID:
-            raise ApiError("bad_request", "each id must be a non-zero 64-bit integer")
-        if value not in result:
-            result.append(value)
+        photo_id = _id(value)
+        if photo_id not in result:
+            result.append(photo_id)
     return result
 
 
@@ -209,6 +225,12 @@ async def status(request: web.Request) -> web.Response:
             "busy": unframeo.busy,
         }
     )
+
+
+async def instance(request: web.Request) -> web.Response:
+    """The instance id, without a token, so the integration can tell an app
+    reinstalled under it (new id) from a token that is simply wrong."""
+    return web.json_response({"instance_id": request.app[SETTINGS]["instance_id"]})
 
 
 async def pair(request: web.Request) -> web.Response:
@@ -357,7 +379,7 @@ async def send(request: web.Request) -> web.Response:
                                 f"the upload is over {settings['max_upload']} bytes",
                             )
                         out.write(chunk)
-            elif part.name in ("taken", "caption", "fit", "frame"):
+            elif part.name in ("taken", "caption", "fit", "frame", "id"):
                 # aiohttp stops reading a part at client_max_size (1 MiB) and
                 # answers 413, so a huge field cannot exhaust memory.
                 raw = await part.read(decode=True)
@@ -373,6 +395,7 @@ async def send(request: web.Request) -> web.Response:
             raise ApiError("bad_request", "the file is empty")
         taken = _taken(fields.get("taken"))
         fit = _fit(fields.get("fit"))
+        photo_id = _id(fields["id"]) if fields.get("id") else None
         if taken is not None:
             os.utime(path, (taken, taken))
         result = await unframeo.send(
@@ -380,21 +403,25 @@ async def send(request: web.Request) -> web.Response:
             frame=fields.get("frame") or None,
             caption=fields.get("caption") or None,
             fit=fit,
+            photo_id=photo_id,
         )
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     return web.json_response({"id": result.id, "frame": result.frame})
 
 
-async def delete(request: web.Request) -> web.Response:
+async def _manage(
+    request: web.Request, run: Callable[[list[int], str | None], Awaitable[int]]
+) -> web.Response:
+    """Delete, hide or show: commands that need the permission to manage
+    photos, so their outcome also tells the page whether it is granted."""
     body = await _json(request)
     ids = _ids(body)
     frame = _string(body, "frame", required=False)
-    unframeo = request.app[UNFRAMEO]
-    name = _frame_name(unframeo, frame)
+    name = _frame_name(request.app[UNFRAMEO], frame)
     cache = request.app[MANAGE].by_frame
     try:
-        await unframeo.delete(ids, frame=frame)
+        await run(ids, frame)
     except UnframeoError as err:
         if err.code == "missing_permission" and name:
             cache[name] = False
@@ -402,6 +429,72 @@ async def delete(request: web.Request) -> web.Response:
     if name:
         cache[name] = True
     return web.json_response({"requested": len(ids), "frame": name})
+
+
+async def delete(request: web.Request) -> web.Response:
+    return await _manage(request, request.app[UNFRAMEO].delete)
+
+
+async def hide(request: web.Request) -> web.Response:
+    return await _manage(request, request.app[UNFRAMEO].hide)
+
+
+async def show(request: web.Request) -> web.Response:
+    return await _manage(request, request.app[UNFRAMEO].show)
+
+
+async def photos(request: web.Request) -> web.Response:
+    frame = request.query.get("frame") or None
+    unframeo = request.app[UNFRAMEO]
+    name = _frame_name(unframeo, frame)
+    items = await unframeo.list(frame)
+    if name:
+        await asyncio.to_thread(
+            request.app[PREVIEWS].keep_only, name, {p.id for p in items}
+        )
+    return web.json_response({"frame": name, "photos": [p.as_dict() for p in items]})
+
+
+def _preview_frame(unframeo: Unframeo, frame: str | None) -> str:
+    name = _frame_name(unframeo, frame)
+    if name is None:
+        raise ApiError("bad_request", "choose a frame: more than one is paired")
+    return name
+
+
+async def previews(request: web.Request) -> web.Response:
+    """Fetch the previews not yet cached, in one unframeo call, and say which
+    are available. The page then loads each from /api/photos/{id}/preview."""
+    _ingress_only(request)
+    body = await _json(request)
+    ids = _ids(body, MAX_PREVIEWS)
+    frame = _string(body, "frame", required=False)
+    unframeo = request.app[UNFRAMEO]
+    name = _preview_frame(unframeo, frame)
+    cache = request.app[PREVIEWS]
+    wanted = [i for i in ids if cache.get(name, i) is None]
+    if wanted:
+        cache.root.mkdir(parents=True, exist_ok=True)
+        workdir = Path(tempfile.mkdtemp(prefix="get-", dir=cache.root))
+        try:
+            found = await unframeo.previews(wanted, workdir, frame=name)
+            for photo_id, path in found.items():
+                cache.add(name, photo_id, path)
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+    available = [str(i) for i in ids if cache.get(name, i) is not None]
+    return web.json_response({"frame": name, "available": available})
+
+
+async def preview(request: web.Request) -> web.StreamResponse:
+    _ingress_only(request)
+    photo_id = _id(request.match_info["id"])
+    frame = request.query.get("frame") or None
+    name = _preview_frame(request.app[UNFRAMEO], frame)
+    path = request.app[PREVIEWS].get(name, photo_id)
+    if path is None:
+        raise ApiError("missing_photo", "no preview of that photo is cached")
+    return web.FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
 
 
 async def _run_permission(app: web.Application, frame: str | None) -> None:
@@ -491,12 +584,16 @@ def create_app(
     client_name: str,
     ingress_ip: str = INGRESS_IP,
     upload_dir: Path | None = None,
+    preview_dir: Path | None = None,
     max_upload: int = MAX_UPLOAD,
 ) -> web.Application:
     app = web.Application(middlewares=[_errors, _auth])
     app[UNFRAMEO] = unframeo
     app[PERMISSION] = Permission()
     app[MANAGE] = ManageCache()
+    app[PREVIEWS] = PreviewCache(
+        preview_dir or Path(tempfile.gettempdir()) / "unframeo-previews"
+    )
     app[SETTINGS] = {
         "token": token,
         "instance_id": instance_id,
@@ -508,6 +605,7 @@ def create_app(
     }
     app.router.add_get("/", index)
     app.router.add_get("/api/status", status)
+    app.router.add_get("/api/instance", instance)
     app.router.add_post("/api/pair", pair)
     app.router.add_post("/api/forget", forget)
     app.router.add_post("/api/name", name)
@@ -516,6 +614,11 @@ def create_app(
     app.router.add_post("/api/discover", discover)
     app.router.add_get("/api/token", get_token)
     app.router.add_post("/api/delete", delete)
+    app.router.add_post("/api/hide", hide)
+    app.router.add_post("/api/show", show)
+    app.router.add_get("/api/photos", photos)
+    app.router.add_post("/api/previews", previews)
+    app.router.add_get("/api/photos/{id}/preview", preview)
     app.router.add_post("/api/permission", permission_start)
     app.router.add_get("/api/permission", permission_get)
     app.router.add_post("/api/permission/cancel", permission_cancel)

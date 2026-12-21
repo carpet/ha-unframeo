@@ -61,7 +61,22 @@ def test_parse_info_relay_without_optional_lines() -> None:
     assert info.may_view is True
 
 
-@pytest.mark.parametrize("text", ["", "frame1\n", "  Reached     over the relay\n"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "frame1\n",
+        "[]\n",
+        '{"frame": "frame1"}\n',
+        '{"frame": "frame1", "via": "a pigeon", "name": "K", "screen_width": 1,'
+        ' "screen_height": 1, "may_view": true, "may_manage": true}\n',
+        '{"frame": "frame1", "via": "the relay", "name": "K", "screen_width": "1",'
+        ' "screen_height": 1, "may_view": true, "may_manage": true}\n',
+        '{"frame": "frame1", "via": "the relay", "name": "K", "screen_width": 1,'
+        ' "screen_height": 1, "may_view": "yes", "may_manage": true}\n',
+    ],
+    ids=["empty", "text", "array", "missing-keys", "bad-via", "bad-size", "bad-bool"],
+)
 def test_parse_info_rejects_unexpected_output(text: str) -> None:
     with pytest.raises(UnframeoError) as err:
         parse_info(text)
@@ -74,14 +89,24 @@ def test_parse_sent() -> None:
     )
 
 
-def test_parse_sent_frame_name_with_to() -> None:
-    text = "Sent /tmp/unframeo-upload/send-ab12/photo.jpg to Hall to landing as 42.\n"
-    assert parse_sent(text) == SendResult(id=42, frame="Hall to landing")
+def test_parse_sent_negative_and_large_ids() -> None:
+    text = '{"frame":"Hall to landing","path":"/x/photo.jpg","id":"-9223372036854775808"}\n'
+    assert parse_sent(text) == SendResult(id=-(2**63), frame="Hall to landing")
 
 
-def test_parse_sent_without_line() -> None:
-    assert parse_sent("") is None
-    assert parse_sent("Sent something odd\n") is None
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "Sent something odd\n",
+        '{"frame":"frame1","path":"/x"}\n',
+        '{"frame":"frame1","path":"/x","id":"abc"}\n',
+        '{"frame":"frame1","path":"/x","id":12}\n',
+    ],
+    ids=["empty", "text", "no-id", "not-digits", "number-not-string"],
+)
+def test_parse_sent_without_result(text: str) -> None:
+    assert parse_sent(text) is None
 
 
 @pytest.mark.parametrize(
@@ -192,6 +217,7 @@ async def test_info_argv_and_result(fake: Fake) -> None:
         "2s",
         "-frame",
         "frame1",
+        "-json",
         "info",
     ]
 
@@ -226,6 +252,7 @@ async def test_send_argv_flags_before_command(fake: Fake, tmp_path: Path) -> Non
         "2s",
         "-frame",
         "frame1",
+        "-json",
         "-caption",
         "Hello there",
         "-fit",
@@ -241,9 +268,19 @@ async def test_send_minimal_argv(fake: Fake, tmp_path: Path) -> None:
     photo.write_bytes(b"\xff\xd8\xff")
     await fake.unframeo().send(photo)
     (call,) = fake.calls()
-    for flag in ("-frame", "-caption", "-fit"):
+    for flag in ("-frame", "-caption", "-fit", "-id"):
         assert flag not in call["argv"]
-    assert call["argv"][-2:] == ["send", str(photo)]
+    assert call["argv"][-3:] == ["-json", "send", str(photo)]
+
+
+async def test_send_with_a_chosen_id(fake: Fake, tmp_path: Path) -> None:
+    fake.write_config()
+    fake.script(send=response("send_ok"))
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(b"\xff\xd8\xff")
+    await fake.unframeo().send(photo, photo_id=4503599627370497)
+    (call,) = fake.calls()
+    assert call["flags"]["-id"] == "4503599627370497"
 
 
 async def test_send_exit_zero_without_id_is_an_error(

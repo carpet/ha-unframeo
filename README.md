@@ -54,10 +54,13 @@ One device per paired frame, with:
 | `sensor.<frame>_last_sent` | When Home Assistant last sent it a photo; attribute `photo_id` is that photo's id |
 | `sensor.<frame>_reached_over` | Diagnostic: `local` (directly) or `relay` (through Frameo's servers) |
 | `binary_sensor.<frame>_may_manage_photos` | Diagnostic: whether the frame lets Home Assistant delete photos; unknown until the app has learnt it |
+| `sensor.<frame>_photos` | How many photos the frame holds, from every sender; attributes `visible`, `hidden`, and a count per kind (`photo`, `video`, `greeting`). Unavailable without the frame's permission to view photos, or with an app older than 0.3.0 |
 
 The frame is checked when Home Assistant starts, then once an hour by default
 (integration options). Each check connects to the frame. A send also updates
-"reachable" and "last sent".
+"reachable" and "last sent". The photo count is read when Home Assistant
+starts, every 6 hours, shortly after each send, delete, hide or show, and on
+`homeassistant.update_entity`.
 
 ## Action: `unframeo.send`
 
@@ -84,9 +87,11 @@ app older than 0.2.0; a repair issue says which).
 With `replace`, a send never fails because of the delete. A delete that fails
 is retried on the next send (at most 20 ids per slot are kept for retrying).
 If the frame does not allow deleting, or the app is older than 0.2.0, a
-repair issue says so and the old photo stays on the frame. If the frame
-stores a photo but its answer is lost, the send fails without an id, so that
-photo is never replaced: delete it on the frame.
+repair issue says so and the old photo stays on the frame. With app 0.3.0 or
+later, a send with `replace` files the photo under an id Home Assistant picks
+and stores first. If the frame stores the photo but its answer is lost, the
+send fails, and that id is deleted with the slot's next send. With an older
+app such a photo is never replaced: delete it on the frame.
 
 A regularly refreshed picture, keeping only the newest on the frame:
 
@@ -175,6 +180,80 @@ The delay does not survive a Home Assistant restart. The `photo_id` attribute
 of "last sent" also holds the last id, but any later send overwrites it, so
 the response variable is safer.
 
+## Action: `unframeo.list_photos`
+
+Lists every photo on a frame, including those sent by other people. Needs the
+frame's permission to view photos (granted with the permission to manage) and
+app 0.3.0 or later. It only returns a response:
+
+```yaml
+action: unframeo.list_photos
+data:
+  frame: <frame device id>
+response_variable: listed
+```
+
+`listed.frame` is the frame's device id; `listed.photos` holds one entry per
+photo: `id`, `kind`, `taken`, `received` (ISO 8601, `null` when the frame has
+no date) and `visible`. Ids are strings: they can be larger than a JavaScript
+number holds, so a template or dashboard would round them as numbers. Every
+action that takes ids accepts them as strings. `frame` is required when more
+than one frame is paired.
+
+## Actions: `unframeo.hide` and `unframeo.show`
+
+Hide photos without deleting them, or show them again. Same fields as
+`unframeo.delete` (`ids`, up to 100, and `frame`), and the same permission to
+manage photos. They return `{requested}`. Needs app 0.3.0 or later.
+
+## Action: `unframeo.delete_sent`
+
+Deletes photos Home Assistant sent to a frame, never those from other
+people. **Final**, like `unframeo.delete`. Home Assistant remembers the last
+500 photos it sent to each frame; an id leaves that list once it is deleted
+through Home Assistant.
+
+| Field | Notes |
+|---|---|
+| `frame` | Required when more than one frame is paired. |
+| `older_than` | Only photos sent longer ago than this, for example `{"days": 2}` or `"48:00:00"`. |
+| `slot` | Only photos sent with this `replace` name. |
+
+The frame is listed first, so photos already deleted on the frame are not
+asked for again. Without permission to view photos, every remembered id is
+sent. The action returns `{deleted, already_gone}`. Needs app 0.3.0 or later.
+
+Clear out last week's snapshots every night:
+
+```yaml
+triggers:
+  - trigger: time
+    at: "03:00:00"
+actions:
+  - action: unframeo.delete_sent
+    data:
+      older_than:
+        days: 7
+```
+
+## Photo table
+
+The app's page (app 0.3.0 or later) has a **Photos on the frame** section:
+**Load photos** lists every photo on the frame with a preview, and each row
+can be hidden, shown or deleted; several can be deleted at once. Previews are
+fetched from the frame 20 at a time as they scroll into view, and kept in the
+app's temporary storage (at most 300 previews or 50 MB, not in backups). Each
+action connects to the frame, and sends wait while it runs.
+
+## When the app was reinstalled
+
+Reinstalling the app gives it a new identity and token, so the old
+integration entry stops working. Home Assistant raises a repair issue ("The
+unframeo app was reinstalled", or "refused the token" with an app older than
+0.3.0, which cannot say). Its fix removes the old entry. Then add the
+integration again from the discovered app, pair the frame again, and remove
+the old client on the frame.
+
 ## Privacy and security
 
 - The app's API listens only on the machine itself and on the Supervisor's
@@ -183,6 +262,10 @@ the response variable is safer.
 - Backups of the app contain the pairing identity: anyone with one can send
   photos to the frame. Encrypt your backups.
 - Diagnostics contain counts only.
+- The photo table shows previews of every photo on the frame, including those
+  other people sent, to anyone who can open the app's page (administrators).
+- `GET /api/instance` answers without a token, with only the app's instance
+  id: a random value that grants nothing.
 - In `auto` network mode, unframeo also contacts Frameo's relay while it
   looks for the frame locally. Use `local` to keep photos on your network.
 

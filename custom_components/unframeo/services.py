@@ -1,11 +1,13 @@
-"""The unframeo.send and unframeo.delete actions."""
+"""The unframeo actions: send, delete, list_photos, hide, show, delete_sent."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from email.utils import parsedate_to_datetime
 import logging
 import mimetypes
 from pathlib import Path, PurePosixPath
+import secrets
 from typing import Any
 from urllib.parse import urlparse
 
@@ -34,15 +36,22 @@ from .const import (
     ATTR_FIT,
     ATTR_FRAME,
     ATTR_IDS,
+    ATTR_OLDER_THAN,
     ATTR_REPLACE,
+    ATTR_SLOT,
     ATTR_URL,
     DOMAIN,
     MIN_DELETE_VERSION,
+    MIN_PHOTOS_VERSION,
     SERVICE_DELETE,
+    SERVICE_DELETE_SENT,
+    SERVICE_HIDE,
+    SERVICE_LIST_PHOTOS,
     SERVICE_SEND,
+    SERVICE_SHOW,
 )
 from .coordinator import UNREACHABLE_CODES, UnframeoConfigEntry
-from .slots import app_too_old
+from .slots import app_too_old, chooses_ids
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +69,13 @@ MISSING_PERMISSION = (
     "This frame has not allowed Home Assistant to delete photos. Open the "
     "Frameo page and select Allow deleting photos, then approve on the frame."
 )
+MISSING_VIEW_PERMISSION = (
+    "This frame has not allowed Home Assistant to view its photos. Open the "
+    "Frameo page and select Allow deleting photos (it includes viewing), then "
+    "approve on the frame."
+)
+# Chosen ids stay below 2^53, so they survive any JSON reader exactly.
+MAX_CHOSEN_ID = 2**53 - 1
 
 
 def _photo_id(value: Any) -> int:
@@ -94,6 +110,18 @@ DELETE_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_FRAME): cv.string,
         vol.Required(ATTR_IDS): _photo_ids,
+    }
+)
+
+FRAME_SCHEMA = vol.Schema({vol.Optional(ATTR_FRAME): cv.string})
+
+DELETE_SENT_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_FRAME): cv.string,
+        vol.Optional(ATTR_OLDER_THAN): cv.positive_time_period,
+        vol.Optional(ATTR_SLOT): vol.All(
+            cv.string, vol.Match(SLOT, msg="slot must be 1-64 of A-Z a-z 0-9 _ . -")
+        ),
     }
 )
 
@@ -173,6 +201,18 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def delete(call: ServiceCall) -> ServiceResponse:
         return await _async_delete(hass, call)
 
+    async def list_photos(call: ServiceCall) -> ServiceResponse:
+        return await _async_list_photos(hass, call)
+
+    async def hide(call: ServiceCall) -> ServiceResponse:
+        return await _async_visibility(hass, call, visible=False)
+
+    async def show(call: ServiceCall) -> ServiceResponse:
+        return await _async_visibility(hass, call, visible=True)
+
+    async def delete_sent(call: ServiceCall) -> ServiceResponse:
+        return await _async_delete_sent(hass, call)
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_SEND,
@@ -185,6 +225,28 @@ def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_DELETE,
         delete,
         schema=DELETE_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_PHOTOS,
+        list_photos,
+        schema=FRAME_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    for name, handler in ((SERVICE_HIDE, hide), (SERVICE_SHOW, show)):
+        hass.services.async_register(
+            DOMAIN,
+            name,
+            handler,
+            schema=DELETE_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_SENT,
+        delete_sent,
+        schema=DELETE_SENT_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
 
@@ -308,7 +370,18 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
         filename = f"snapshot{ext}"
 
     coordinator = entry.runtime_data.info
-    target = frame or entry.runtime_data.status.data.get("default_frame")
+    status = entry.runtime_data.status
+    slots = entry.runtime_data.slots
+    target = frame or (status.data or {}).get("default_frame")
+    version = (status.data or {}).get("version")
+    slot = call.data.get(ATTR_REPLACE)
+    # A replace send files the photo under an id chosen and stored first, so a
+    # lost answer still leaves an id to delete (PLAN.md 17.2).
+    chosen: int | None = None
+    known = _frame_named(status, target) if target else _only_frame(status)
+    if slot and known and chooses_ids(version):
+        chosen = secrets.randbelow(MAX_CHOSEN_ID) + 1
+        await slots.async_begin(known["peer_id"], slot, chosen)
     try:
         result = await entry.runtime_data.api.send(
             data,
@@ -318,15 +391,21 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
             caption=call.data.get(ATTR_CAPTION),
             fit=call.data[ATTR_FIT],
             frame=frame,
+            photo_id=chosen,
         )
-    except UnframeoApiError as err:
-        if target and err.code in UNREACHABLE_CODES:
-            coordinator.record_send(target, ok=False, when=dt_util.utcnow())
-        raise HomeAssistantError(str(err)) from err
+    except BaseException as err:
+        if chosen is not None and known and slot:
+            await slots.async_failed(known["peer_id"], slot, chosen, known["name"])
+        if isinstance(err, UnframeoApiError):
+            if target and err.code in UNREACHABLE_CODES:
+                coordinator.record_send(target, ok=False, when=dt_util.utcnow())
+            raise HomeAssistantError(str(err)) from err
+        raise
     sent_to = result.get("frame") or target or ""
     photo_id = result["id"]
-    coordinator.record_send(sent_to, ok=True, when=dt_util.utcnow(), photo_id=photo_id)
-    status = entry.runtime_data.status
+    now = dt_util.utcnow()
+    coordinator.record_send(sent_to, ok=True, when=now, photo_id=photo_id)
+    entry.runtime_data.photos.async_schedule_refresh()
     frame_info = _frame_named(status, sent_to)
     if frame_info is None:
         # Paired since the last status refresh (once a minute): look again
@@ -335,8 +414,8 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
         frame_info = _frame_named(status, sent_to)
     peer_id = frame_info["peer_id"] if frame_info else None
     response: dict[str, Any] = {"id": photo_id, "frame": _device_for(hass, peer_id)}
-    version = (status.data or {}).get("version")
-    slots = entry.runtime_data.slots
+    if peer_id:
+        await entry.runtime_data.history.async_record(peer_id, photo_id, now, slot)
     if ATTR_REPLACE in call.data:
         replaced = None
         if peer_id:
@@ -363,6 +442,119 @@ def _frame_named(status: Any, name: str) -> dict[str, Any] | None:
     return next((f for f in status.frames() if f["name"] == name), None)
 
 
+def _only_frame(status: Any) -> dict[str, Any] | None:
+    frames = status.frames()
+    return frames[0] if len(frames) == 1 else None
+
+
+def _one_frame(
+    entry: UnframeoConfigEntry, frame: str | None, minimum: str
+) -> dict[str, Any]:
+    """The frame an id-based action applies to, with the app checked for
+    `minimum`. Ids are only meaningful on the frame they came from."""
+    status = entry.runtime_data.status
+    if app_too_old((status.data or {}).get("version"), minimum):
+        raise HomeAssistantError(
+            f"Update the unframeo app to {minimum} or later for this action"
+        )
+    if frame is None:
+        if len(status.frames()) > 1:
+            raise ServiceValidationError(
+                "Choose a frame: more than one frame is paired"
+            )
+        found = _only_frame(status)
+    else:
+        found = _frame_named(status, frame)
+    if found is None:
+        raise ServiceValidationError("No frame is paired")
+    return found
+
+
+async def _async_list_photos(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    entry, frame = _target(hass, call.data.get(ATTR_FRAME))
+    found = _one_frame(entry, frame, MIN_PHOTOS_VERSION)
+    try:
+        body = await entry.runtime_data.api.photos(found["name"])
+    except UnframeoApiError as err:
+        if err.code == "missing_permission":
+            raise ServiceValidationError(MISSING_VIEW_PERMISSION) from err
+        raise HomeAssistantError(str(err)) from err
+    return {
+        "frame": _device_for(hass, found["peer_id"]),
+        "photos": body.get("photos") or [],
+    }
+
+
+async def _async_visibility(
+    hass: HomeAssistant, call: ServiceCall, *, visible: bool
+) -> ServiceResponse:
+    entry, frame = _target(hass, call.data.get(ATTR_FRAME))
+    found = _one_frame(entry, frame, MIN_PHOTOS_VERSION)
+    ids: list[int] = call.data[ATTR_IDS]
+    api = entry.runtime_data.api
+    try:
+        await (api.show if visible else api.hide)(ids, found["name"])
+    except UnframeoApiError as err:
+        if err.code == "missing_permission":
+            raise ServiceValidationError(MISSING_PERMISSION) from err
+        raise HomeAssistantError(str(err)) from err
+    entry.runtime_data.photos.async_schedule_refresh()
+    return {"requested": len(ids)}
+
+
+async def _forget(entry: UnframeoConfigEntry, peer_id: str, ids: list[int]) -> None:
+    """Ids gone from the frame leave the history and the replace slots."""
+    if ids:
+        await entry.runtime_data.history.async_forget(peer_id, ids)
+        await entry.runtime_data.slots.async_forget_ids(peer_id, ids)
+
+
+async def _async_delete_sent(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    entry, frame = _target(hass, call.data.get(ATTR_FRAME))
+    found = _one_frame(entry, frame, MIN_PHOTOS_VERSION)
+    name, peer_id = found["name"], found["peer_id"]
+    older: timedelta | None = call.data.get(ATTR_OLDER_THAN)
+    candidates = entry.runtime_data.history.select(
+        peer_id,
+        before=dt_util.utcnow() - older if older is not None else None,
+        slot=call.data.get(ATTR_SLOT),
+    )
+    if not candidates:
+        return {"deleted": 0, "already_gone": 0}
+    api = entry.runtime_data.api
+    try:
+        body = await api.photos(name)
+    except UnframeoApiError as err:
+        if err.code != "missing_permission":
+            raise HomeAssistantError(f"Could not list {name}: {err}") from err
+        # Without view permission the history is all there is to go on.
+        todo, gone = candidates, []
+    else:
+        on_frame = {
+            int(p["id"]) for p in body.get("photos") or [] if isinstance(p, dict)
+        }
+        todo = [i for i in candidates if i in on_frame]
+        gone = [i for i in candidates if i not in on_frame]
+    await _forget(entry, peer_id, gone)
+    deleted = 0
+    try:
+        for start in range(0, len(todo), MAX_DELETE):
+            chunk = todo[start : start + MAX_DELETE]
+            try:
+                await api.delete(chunk, name)
+            except UnframeoApiError as err:
+                if err.code == "missing_permission":
+                    raise ServiceValidationError(MISSING_PERMISSION) from err
+                raise HomeAssistantError(
+                    f"Deleted {deleted} of {len(todo)} photos, then: {err}"
+                ) from err
+            await _forget(entry, peer_id, chunk)
+            deleted += len(chunk)
+    finally:
+        entry.runtime_data.photos.async_schedule_refresh()
+    return {"deleted": deleted, "already_gone": len(gone)}
+
+
 async def _async_delete(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
     entry, frame = _target(hass, call.data.get(ATTR_FRAME))
     status = entry.runtime_data.status
@@ -386,6 +578,7 @@ async def _async_delete(hass: HomeAssistant, call: ServiceCall) -> ServiceRespon
                 ids[0],
                 frame or "the default frame",
             )
+            await _forget_deleted(entry, frame, ids)
             return {"requested": 1, "missing": ids}
         if err.code == "missing_photo":
             raise HomeAssistantError(
@@ -396,4 +589,16 @@ async def _async_delete(hass: HomeAssistant, call: ServiceCall) -> ServiceRespon
                 "The delete timed out: the frame may or may not have deleted the photos"
             ) from err
         raise HomeAssistantError(str(err)) from err
+    await _forget_deleted(entry, frame, ids)
     return {"requested": len(ids)}
+
+
+async def _forget_deleted(
+    entry: UnframeoConfigEntry, frame: str | None, ids: list[int]
+) -> None:
+    status = entry.runtime_data.status
+    name = frame or (status.data or {}).get("default_frame")
+    found = _frame_named(status, name) if name else _only_frame(status)
+    if found:
+        await _forget(entry, found["peer_id"], ids)
+    entry.runtime_data.photos.async_schedule_refresh()

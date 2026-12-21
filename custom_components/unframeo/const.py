@@ -24,5 +24,15 @@ ATTR_REPLACE = "replace"
 SERVICE_DELETE = "delete"
 ATTR_IDS = "ids"
 
+SERVICE_LIST_PHOTOS = "list_photos"
+SERVICE_HIDE = "hide"
+SERVICE_SHOW = "show"
+SERVICE_DELETE_SENT = "delete_sent"
+ATTR_OLDER_THAN = "older_than"
+ATTR_SLOT = "slot"
+
 # The first app version with /api/delete.
 MIN_DELETE_VERSION = "0.2.0"
+# The first app version with /api/photos, hide, show and a chosen send id.
+MIN_PHOTOS_VERSION = "0.3.0"
+PHOTOS_INTERVAL = 6  # hours

@@ -3,11 +3,17 @@
 After a successful send the slot's previous photo is deleted. The store is
 written before any delete, so a restart at any point leaves the old id either
 deleted or still pending, never lost (PLAN.md 16.5).
+
+With app 0.3.0 and later the integration chooses the new photo's id and
+records it as in flight before sending. If the send fails, or Home Assistant
+stops before the answer, that id joins the pending deletes: the frame may have
+stored the photo even though the answer never came (PLAN.md 17.2).
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -18,7 +24,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
 from .api import UnframeoApi, UnframeoApiError
-from .const import DOMAIN, MIN_DELETE_VERSION
+from .const import DOMAIN, MIN_DELETE_VERSION, MIN_PHOTOS_VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,13 +33,18 @@ MAX_PENDING = 20
 OTHER_SLOT_RETRIES = 3
 
 
-def app_too_old(version: Any) -> bool:
-    """Whether the app predates delete. A version that does not parse is not
-    treated as old."""
+def app_too_old(version: Any, minimum: str = MIN_DELETE_VERSION) -> bool:
+    """Whether the app predates `minimum` (by default, delete). A version
+    that does not parse is not treated as old."""
     try:
-        return AwesomeVersion(str(version)) < AwesomeVersion(MIN_DELETE_VERSION)
+        return AwesomeVersion(str(version)) < AwesomeVersion(minimum)
     except AwesomeVersionException:
         return False
+
+
+def chooses_ids(version: Any) -> bool:
+    """Whether the app takes a chosen photo id on send."""
+    return not app_too_old(version, MIN_PHOTOS_VERSION)
 
 
 def _issue_id(kind: str, peer_id: str) -> str:
@@ -48,11 +59,18 @@ class Outcome:
 class Slots:
     """Slots per frame, keyed by the frame's peer id (a device id can change).
 
-    Stored as {peer_id: {slot: {"id": int | None, "pending": [int, ...]}}}.
+    Stored as {peer_id: {slot: {"id": int | None, "pending": [int, ...],
+    "inflight": [int, ...]}}}. Stores from before 0.3.0 have no "inflight".
     """
 
-    def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry_id: str,
+        on_deleted: Callable[[str, list[int]], Awaitable[None]] | None = None,
+    ) -> None:
         self.hass = hass
+        self._on_deleted = on_deleted
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.slots"
         )
@@ -61,14 +79,58 @@ class Slots:
 
     async def async_load(self) -> None:
         self._data = await self._store.async_load() or {}
+        # Sends that were still waiting when Home Assistant stopped.
+        changed = False
+        for slots in self._data.values():
+            for state in slots.values():
+                if state.get("inflight"):
+                    state["pending"].extend(state["inflight"])
+                    changed = True
+                state["inflight"] = []
+        if changed:
+            await self._save()
 
     async def _save(self) -> None:
         await self._store.async_save(self._data)
 
     def _slot(self, peer_id: str, slot: str) -> dict[str, Any]:
-        return self._data.setdefault(peer_id, {}).setdefault(
+        state = self._data.setdefault(peer_id, {}).setdefault(
             slot, {"id": None, "pending": []}
         )
+        state.setdefault("inflight", [])
+        return state
+
+    async def async_begin(self, peer_id: str, slot: str, photo_id: int) -> None:
+        """Record a chosen id before the send that uses it."""
+        self._slot(peer_id, slot)["inflight"].append(photo_id)
+        await self._save()
+
+    async def async_failed(
+        self, peer_id: str, slot: str, photo_id: int, frame: str
+    ) -> None:
+        """A send with a chosen id failed: delete that id later, in case the
+        frame stored the photo before the answer was lost."""
+        state = self._slot(peer_id, slot)
+        if photo_id in state["inflight"]:
+            state["inflight"].remove(photo_id)
+            state["pending"].append(photo_id)
+            self._cap(state, slot, frame)
+        await self._save()
+
+    async def async_forget_ids(self, peer_id: str, ids: Iterable[int]) -> None:
+        """Ids deleted by other means no longer belong to any slot."""
+        gone = set(ids)
+        changed = False
+        for state in self._data.get(peer_id, {}).values():
+            if state["id"] in gone:
+                state["id"] = None
+                changed = True
+            kept = [i for i in state["pending"] if i not in gone]
+            if len(kept) != len(state["pending"]):
+                state["pending"] = kept
+                changed = True
+        if changed:
+            await self._save()
 
     async def async_replace(
         self,
@@ -86,6 +148,8 @@ class Slots:
         # one slot at once each take out a different old id (H1).
         old = state["id"]
         state["id"] = new_id
+        if new_id in state["inflight"]:
+            state["inflight"].remove(new_id)
         if app_too_old(app_version):
             # Never queued, so no drain can delete it from under us.
             if old is not None:
@@ -194,6 +258,8 @@ class Slots:
                 self._clear_issues(peer_id)
             state["pending"].remove(photo_id)
             await self._save()
+            if self._on_deleted:
+                await self._on_deleted(peer_id, [photo_id])
         return tried, dropped
 
     @staticmethod
@@ -214,7 +280,7 @@ class Slots:
         gone = [peer for peer in self._data if peer not in paired]
         for peer in gone:
             left = sum(
-                len(s["pending"]) + (s["id"] is not None)
+                len(s["pending"]) + len(s.get("inflight", [])) + (s["id"] is not None)
                 for s in self._data.pop(peer).values()
             )
             if left:

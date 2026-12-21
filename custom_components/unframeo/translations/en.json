@@ -56,6 +56,10 @@
           "local": "Local network",
           "relay": "Frameo relay"
         }
+      },
+      "photos": {
+        "name": "Photos",
+        "unit_of_measurement": "photos"
       }
     }
   },
@@ -107,6 +111,62 @@
           "description": "A photo id, or a list of ids, as returned by unframeo.send."
         }
       }
+    },
+    "list_photos": {
+      "name": "List photos",
+      "description": "Lists every photo on a Frameo frame, including those other people sent: id (as text), kind, when it was taken and received, and whether it is visible. Needs the frame's permission to view photos. Returns a response only.",
+      "fields": {
+        "frame": {
+          "name": "Frame",
+          "description": "The frame. Required when more than one frame is paired."
+        }
+      }
+    },
+    "hide": {
+      "name": "Hide photos",
+      "description": "Hides photos on a Frameo frame without deleting them. Needs the frame's permission to manage photos.",
+      "fields": {
+        "frame": {
+          "name": "Frame",
+          "description": "The frame. Required when more than one frame is paired."
+        },
+        "ids": {
+          "name": "Photo ids",
+          "description": "A photo id, or a list of up to 100, to hide. Ids from unframeo.send or unframeo.list_photos."
+        }
+      }
+    },
+    "show": {
+      "name": "Show photos",
+      "description": "Shows photos that were hidden on a Frameo frame. Needs the frame's permission to manage photos.",
+      "fields": {
+        "frame": {
+          "name": "Frame",
+          "description": "The frame. Required when more than one frame is paired."
+        },
+        "ids": {
+          "name": "Photo ids",
+          "description": "A photo id, or a list of up to 100, to show. Ids from unframeo.send or unframeo.list_photos."
+        }
+      }
+    },
+    "delete_sent": {
+      "name": "Delete photos Home Assistant sent",
+      "description": "Deletes the photos Home Assistant sent to a frame (it remembers the last 500 per frame), never those from other people. Final. Needs the frame's permission to manage photos; with permission to view it also skips photos already gone.",
+      "fields": {
+        "frame": {
+          "name": "Frame",
+          "description": "The frame. Required when more than one frame is paired."
+        },
+        "older_than": {
+          "name": "Older than",
+          "description": "Only photos sent longer ago than this."
+        },
+        "slot": {
+          "name": "Slot",
+          "description": "Only photos sent with this replace name."
+        }
+      }
     }
   },
   "issues": {
@@ -117,6 +177,30 @@
     "old_app": {
       "title": "Update the unframeo app to delete photos",
       "description": "The replace option on {frame} needs the unframeo app 0.2.0 or later. Photos it would have replaced stay on the frame."
+    },
+    "app_reinstalled": {
+      "title": "The unframeo app was reinstalled",
+      "description": "{title} points at an unframeo app that has been reinstalled, so its token no longer works and it cannot send or delete photos. Remove this entry, then add the integration again from the discovered app and pair the frame again.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remove the old Frameo entry",
+            "description": "Removing this entry deletes its devices and entities. If the app was reinstalled, add the integration again from the discovered app, and remove the old Home Assistant client on the frame."
+          }
+        }
+      }
+    },
+    "token_rejected": {
+      "title": "The unframeo app refused the token",
+      "description": "The unframeo app refused the token {title} uses. If the app was reinstalled, remove this entry, then add the integration again from the discovered app and pair the frame again.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Remove the old Frameo entry",
+            "description": "Removing this entry deletes its devices and entities. If the app was reinstalled, add the integration again from the discovered app, and remove the old Home Assistant client on the frame."
+          }
+        }
+      }
     }
   }
 }

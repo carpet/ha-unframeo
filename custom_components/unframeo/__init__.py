@@ -12,10 +12,12 @@ from .api import UnframeoApi
 from .const import CONF_TOKEN, CONF_URL, DOMAIN
 from .coordinator import (
     InfoCoordinator,
+    PhotosCoordinator,
     StatusCoordinator,
     UnframeoConfigEntry,
     UnframeoData,
 )
+from .history import SentHistory
 from .services import async_setup_services
 from .slots import Slots
 
@@ -35,14 +37,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     status = StatusCoordinator(hass, entry, api)
     await status.async_config_entry_first_refresh()
     info = InfoCoordinator(hass, entry, api, status)
-    slots = Slots(hass, entry.entry_id)
+    photos = PhotosCoordinator(hass, entry, api, status)
+    history = SentHistory(hass, entry.entry_id)
+    await history.async_load()
+    slots = Slots(hass, entry.entry_id, on_deleted=history.async_forget)
     await slots.async_load()
-    entry.runtime_data = UnframeoData(api=api, status=status, info=info, slots=slots)
-    # Asking each frame can take a minute or more if one is off, so it runs
-    # in the background rather than holding up Home Assistant's start.
-    entry.async_create_background_task(
-        hass, info.async_refresh(), f"{DOMAIN} first info poll"
+    entry.runtime_data = UnframeoData(
+        api=api,
+        status=status,
+        info=info,
+        photos=photos,
+        slots=slots,
+        history=history,
     )
+
+    # Asking each frame can take a minute or more if one is off, so these run
+    # in the background rather than holding up Home Assistant's start. The
+    # photo count goes second: the app runs one command at a time.
+    async def first_polls() -> None:
+        await info.async_refresh()
+        await photos.async_refresh()
+
+    entry.async_create_background_task(hass, first_polls(), f"{DOMAIN} first polls")
 
     @callback
     def frames_changed() -> None:
@@ -71,6 +87,9 @@ def _remove_forgotten_frames(hass: HomeAssistant, entry: UnframeoConfigEntry) ->
         return  # an unreachable app says nothing about which frames exist
     paired = {f["peer_id"] for f in status.frames()}
     entry.runtime_data.slots.forget_frames(paired)
+    history = entry.runtime_data.history
+    if history.forget_frames(paired):
+        hass.async_create_task(history.async_save())
     devices = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         peers = {i for d, i in device.identifiers if d == DOMAIN}

@@ -39,6 +39,16 @@ a request nobody approves ends after two minutes; **Cancel** ends it sooner.
 While a request waits, sends and deletes wait for it (up to about two and a
 half minutes). Deleting is final.
 
+## Photos on the frame
+
+**Load photos** lists every photo on the frame, including those other people
+sent, with a preview. Each row can be hidden, shown or deleted, and several
+can be deleted at once. Listing needs the frame's permission to view photos;
+hiding, showing and deleting need the permission to manage them (see above).
+Previews are fetched 20 at a time as they come into view and kept in the app's
+temporary storage, at most 300 previews or 50 MB, not in backups. Each action
+connects to the frame, and sends wait while it runs.
+
 ## Options
 
 - **Network:** `auto` looks for the frame on the local network and uses
@@ -61,8 +71,8 @@ and remove the client on the frame itself.
 
 Uninstalling deletes the identity, the API token and the instance id. To keep
 the pairing, restore the app from a backup instead of reinstalling. After a
-fresh install: delete the old integration entry, pair again, and remove the
-old client on the frame.
+fresh install: delete the old integration entry (a repair issue offers to),
+pair again, and remove the old client on the frame.
 
 ## Licence
 

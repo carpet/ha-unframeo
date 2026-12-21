@@ -512,7 +512,18 @@ def test_index_uses_relative_urls_only() -> None:
     assert not re.search(r"""(?:src|href|action)\s*=\s*["']/""", html)
     assert not re.search(r"""fetch\(\s*[`"']/""", html)
     assert not re.search(r"""https?://""", html)
-    for path in ("api/status", "api/pair", "api/forget", "api/name", "api/token"):
+    for path in (
+        "api/status",
+        "api/pair",
+        "api/forget",
+        "api/name",
+        "api/token",
+        "api/photos",
+        "api/previews",
+        "api/hide",
+        "api/show",
+        "api/delete",
+    ):
         assert f'"{path}' in html or f"'{path}" in html or f"`{path}" in html
 
 

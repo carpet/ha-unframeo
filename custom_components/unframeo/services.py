@@ -51,7 +51,7 @@ from .const import (
     SERVICE_SHOW,
 )
 from .coordinator import UNREACHABLE_CODES, UnframeoConfigEntry
-from .slots import app_too_old, chooses_ids
+from .slots import NOT_STORED_CODES, app_too_old, chooses_ids
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -395,7 +395,12 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
         )
     except BaseException as err:
         if chosen is not None and known and slot:
-            await slots.async_failed(known["peer_id"], slot, chosen, known["name"])
+            stored = not (
+                isinstance(err, UnframeoApiError) and err.code in NOT_STORED_CODES
+            )
+            await slots.async_failed(
+                known["peer_id"], slot, chosen, known["name"], stored=stored
+            )
         if isinstance(err, UnframeoApiError):
             if target and err.code in UNREACHABLE_CODES:
                 coordinator.record_send(target, ok=False, when=dt_util.utcnow())
@@ -405,7 +410,6 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
     photo_id = result["id"]
     now = dt_util.utcnow()
     coordinator.record_send(sent_to, ok=True, when=now, photo_id=photo_id)
-    entry.runtime_data.photos.async_schedule_refresh()
     frame_info = _frame_named(status, sent_to)
     if frame_info is None:
         # Paired since the last status refresh (once a minute): look again
@@ -435,6 +439,9 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
         await slots.async_retry_others(
             entry.runtime_data.api, peer_id=peer_id, frame=sent_to, app_version=version
         )
+    # After any slot delete: the app runs one command at a time, so a listing
+    # asked for sooner would count the replaced photo too.
+    entry.runtime_data.photos.async_schedule_refresh()
     return response
 
 

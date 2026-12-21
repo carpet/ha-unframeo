@@ -104,6 +104,8 @@ class FakeApp:
     # Delete: request bodies received, and queued error responses.
     deletes: list[dict[str, Any]] = field(default_factory=list)
     delete_errors: list[web.Response] = field(default_factory=list)
+    # When set, delete requests wait for it before answering.
+    delete_gate: asyncio.Event | None = None
     info_calls: list[str | None] = field(default_factory=list)
     # When set, info requests wait for it before answering.
     info_gate: asyncio.Event | None = None
@@ -117,6 +119,8 @@ class FakeApp:
     visibility_errors: list[web.Response] = field(default_factory=list)
     # /api/instance: the id it reports, or None for an app without it (404).
     instance_id: str | None = INSTANCE_ID
+    # The order send, delete and photos requests arrived in.
+    events: list[str] = field(default_factory=list)
     # Extra routes for URL sending, path -> handler.
     files: dict[str, Any] = field(default_factory=dict)
     server: TestServer | None = None
@@ -159,6 +163,7 @@ class FakeApp:
             else:
                 fields[part.name or ""] = (await part.read()).decode()
         self.uploads.append(Upload(fields, data, filename, content_type))
+        self.events.append("send")
         if self.send_gate is not None:
             await self.send_gate.wait()
         if self.send_errors:
@@ -175,6 +180,9 @@ class FakeApp:
             return error("unauthorised", 401)
         body = await request.json()
         self.deletes.append(body)
+        self.events.append("delete")
+        if self.delete_gate is not None:
+            await self.delete_gate.wait()
         if self.delete_errors:
             return self.delete_errors.pop(0)
         return web.json_response(
@@ -185,6 +193,7 @@ class FakeApp:
         if not self._authorised(request):
             return error("unauthorised", 401)
         self.photos_calls.append(request.query.get("frame"))
+        self.events.append("photos")
         if self.photos_errors:
             return self.photos_errors.pop(0)
         return web.json_response(

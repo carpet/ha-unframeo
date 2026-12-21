@@ -180,24 +180,22 @@
     },
     "app_reinstalled": {
       "title": "The unframeo app was reinstalled",
-      "description": "{title} points at an unframeo app that has been reinstalled, so its token no longer works and it cannot send or delete photos. Remove this entry, then add the integration again from the discovered app and pair the frame again.",
       "fix_flow": {
         "step": {
           "confirm": {
             "title": "Remove the old Frameo entry",
-            "description": "Removing this entry deletes its devices and entities. If the app was reinstalled, add the integration again from the discovered app, and remove the old Home Assistant client on the frame."
+            "description": "This entry points at an unframeo app that has been reinstalled, so its token no longer works and it cannot send or delete photos. Removing the entry deletes its devices and entities. Then add the integration again from the discovered app, pair the frame again, and remove the old Home Assistant client on the frame."
           }
         }
       }
     },
     "token_rejected": {
       "title": "The unframeo app refused the token",
-      "description": "The unframeo app refused the token {title} uses. If the app was reinstalled, remove this entry, then add the integration again from the discovered app and pair the frame again.",
       "fix_flow": {
         "step": {
           "confirm": {
             "title": "Remove the old Frameo entry",
-            "description": "Removing this entry deletes its devices and entities. If the app was reinstalled, add the integration again from the discovered app, and remove the old Home Assistant client on the frame."
+            "description": "The unframeo app refused this entry's token, so it cannot send or delete photos. If the app was reinstalled, remove this entry: that deletes its devices and entities. Then add the integration again from the discovered app, pair the frame again, and remove the old Home Assistant client on the frame."
           }
         }
       }

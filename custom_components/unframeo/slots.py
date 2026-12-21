@@ -30,6 +30,22 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
 MAX_PENDING = 20
+# Send failures that come before the frame stores anything: refused by the
+# app, never connected, or refused by the frame. Any other failure may have
+# lost the answer after the photo was stored.
+NOT_STORED_CODES = frozenset(
+    {
+        "bad_request",
+        "busy",
+        "missing_permission",
+        "not_authorised",
+        "not_paired",
+        "too_large",
+        "unauthorised",
+        "unpaired_on_frame",
+        "unreachable",
+    }
+)
 OTHER_SLOT_RETRIES = 3
 
 
@@ -93,6 +109,9 @@ class Slots:
     async def _save(self) -> None:
         await self._store.async_save(self._data)
 
+    async def async_remove(self) -> None:
+        await self._store.async_remove()
+
     def _slot(self, peer_id: str, slot: str) -> dict[str, Any]:
         state = self._data.setdefault(peer_id, {}).setdefault(
             slot, {"id": None, "pending": []}
@@ -106,15 +125,16 @@ class Slots:
         await self._save()
 
     async def async_failed(
-        self, peer_id: str, slot: str, photo_id: int, frame: str
+        self, peer_id: str, slot: str, photo_id: int, frame: str, *, stored: bool
     ) -> None:
-        """A send with a chosen id failed: delete that id later, in case the
-        frame stored the photo before the answer was lost."""
+        """A send with a chosen id failed. If the frame may have stored the
+        photo before the answer was lost, delete that id later."""
         state = self._slot(peer_id, slot)
         if photo_id in state["inflight"]:
             state["inflight"].remove(photo_id)
-            state["pending"].append(photo_id)
-            self._cap(state, slot, frame)
+            if stored:
+                state["pending"].append(photo_id)
+                self._cap(state, slot, frame)
         await self._save()
 
     async def async_forget_ids(self, peer_id: str, ids: Iterable[int]) -> None:

@@ -83,7 +83,9 @@ class Timeouts:
     delete: float = 180  # 120 s acknowledgement wait plus the connection
     visibility: float = 180  # hide and show wait for the same kind of ack
     list: float = 60
-    preview: float = 120  # up to 20 photos, each waited for 6 s by default
+    # Up to 20 photos, each asked for up to twice at 6 s a time, so slow ones
+    # may not all fit: previews() keeps what arrived before the timeout.
+    preview: float = 120
     permission: float = 120  # how long the prompt waits on the frame
     local: float = 30  # name and forget: no connection
     kill_margin: float = 30
@@ -198,9 +200,13 @@ def _id(value: Any) -> int | None:
 def _ms(value: int) -> datetime | None:
     if value <= 0:
         return None  # the frame reports no date as 0
-    return datetime.fromtimestamp(value // 1000, UTC) + timedelta(
-        milliseconds=value % 1000
-    )
+    # A garbage date past what a datetime holds must not lose the whole list.
+    try:
+        return datetime.fromtimestamp(value // 1000, UTC) + timedelta(
+            milliseconds=value % 1000
+        )
+    except (OverflowError, ValueError, OSError):
+        return None
 
 
 def parse_info(text: str) -> FrameInfo:
@@ -501,8 +507,8 @@ class Unframeo:
                 extra_flags=["-size", "preview", "-out", str(out_dir)],
             )
         except UnframeoError as err:
-            if err.code in ("busy", "timeout"):
-                raise
+            if err.code == "busy":
+                raise  # nothing ran
             error = err
         wanted = set(ids)
         found: dict[int, Path] = {}

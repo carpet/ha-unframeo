@@ -260,6 +260,37 @@ async def test_photo_count_refreshes_after_a_send(
     assert hass.states.get(COUNT).state == "4"
 
 
+async def test_photo_count_is_read_after_a_replace_deletes_the_old_photo(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """The app runs one command at a time, so a listing asked for before the
+    delete finishes would count the old photo too."""
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.slots"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}.slots",
+        "data": {PEER_ID: {"picture": {"id": 5, "pending": [], "inflight": []}}},
+    }
+    await _setup(hass, entry)
+    app.events.clear()
+    app.delete_gate = asyncio.Event()
+    task = hass.async_create_task(_send(hass, "picture"))
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if "delete" in app.events:
+            break
+    for _ in range(10):
+        await asyncio.sleep(0.01)
+    while_deleting = list(app.events)
+    app.delete_gate.set()
+    await task
+    assert while_deleting == ["send", "delete"]
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert app.events == ["send", "delete", "photos"]
+
+
 async def test_photo_count_can_be_updated_on_request(
     hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
 ) -> None:
@@ -338,6 +369,70 @@ async def test_a_failed_replace_send_queues_its_id_for_deletion(
     assert state["pending"] == [lost]
     await _send(hass, "picture")
     assert lost in app.deleted_ids()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        error("unreachable", 504),
+        error("unpaired_on_frame", 409),
+        error("not_paired", 409),
+        error("too_large", 413),
+        error("bad_request", 400),
+    ],
+    ids=["unreachable", "unpaired_on_frame", "not_paired", "too_large", "bad_request"],
+)
+async def test_a_send_that_cannot_have_stored_the_photo_queues_nothing(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+    failure: Any,
+) -> None:
+    """These fail before the photo reaches the frame, so there is nothing to
+    delete later."""
+    await _setup(hass, entry)
+    app.send_errors = [failure]
+    with pytest.raises(HomeAssistantError):
+        await _send(hass, "picture")
+    state = _slots(hass_storage, entry)["picture"]
+    assert state["inflight"] == []
+    assert state["pending"] == []
+
+
+async def test_a_busy_app_queues_nothing(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    await _setup(hass, entry)
+    app.send_errors = [error("busy", 503, retry_after=0) for _ in range(2)]
+    with pytest.raises(HomeAssistantError):
+        await _send(hass, "picture")
+    state = _slots(hass_storage, entry)["picture"]
+    assert state["inflight"] == []
+    assert state["pending"] == []
+
+
+async def test_a_slot_stored_before_0_3_0_takes_a_chosen_id(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """A 0.2.x store has no "inflight" list."""
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.slots"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}.slots",
+        "data": {PEER_ID: {"picture": {"id": 5, "pending": []}}},
+    }
+    await _setup(hass, entry)
+    response = await _send(hass, "picture")
+    assert response["replaced"] == 5
+    chosen = int(app.uploads[0].fields["id"])
+    state = _slots(hass_storage, entry)["picture"]
+    assert state == {"id": chosen, "pending": [], "inflight": []}
 
 
 async def test_inflight_ids_left_by_a_restart_become_pending(
@@ -670,6 +765,28 @@ async def test_the_fix_removes_the_entry(
     assert _issue(hass, entry) is None
 
 
+async def test_removing_the_entry_clears_its_issue_and_stores(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Removed by hand rather than through the fix, nothing is left behind."""
+    await _setup(hass, entry)
+    await _send(hass, "picture")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert f"{DOMAIN}.{entry.entry_id}.slots" in hass_storage
+    assert f"{DOMAIN}.{entry.entry_id}.sent" in hass_storage
+    with patch("conftest.TOKEN", "the-new-token"):
+        await _refresh_status(hass, entry)
+    assert _issue(hass, entry) is not None
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _issue(hass, entry) is None
+    assert f"{DOMAIN}.{entry.entry_id}.slots" not in hass_storage
+    assert f"{DOMAIN}.{entry.entry_id}.sent" not in hass_storage
+
+
 # Docs
 
 
@@ -685,6 +802,8 @@ def test_new_services_are_described() -> None:
         issue = strings["issues"][key]
         assert issue["title"]
         assert issue["fix_flow"]["step"]["confirm"]["description"]
+        # hassfest: a fixable issue takes its text from the fix flow only.
+        assert "description" not in issue
     assert strings["entity"]["sensor"]["photos"]["name"]
 
 

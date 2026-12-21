@@ -472,18 +472,33 @@ async def previews(request: web.Request) -> web.Response:
     unframeo = request.app[UNFRAMEO]
     name = _preview_frame(unframeo, frame)
     cache = request.app[PREVIEWS]
-    wanted = [i for i in ids if cache.get(name, i) is None]
+    cached = await asyncio.to_thread(_cached, cache, name, ids)
+    wanted = [i for i in ids if i not in cached]
     if wanted:
-        cache.root.mkdir(parents=True, exist_ok=True)
-        workdir = Path(tempfile.mkdtemp(prefix="get-", dir=cache.root))
+        workdir = await asyncio.to_thread(_work_dir, cache.root)
         try:
             found = await unframeo.previews(wanted, workdir, frame=name)
-            for photo_id, path in found.items():
-                cache.add(name, photo_id, path)
+            await asyncio.to_thread(_add_all, cache, name, found)
         finally:
-            shutil.rmtree(workdir, ignore_errors=True)
-    available = [str(i) for i in ids if cache.get(name, i) is not None]
-    return web.json_response({"frame": name, "available": available})
+            await asyncio.to_thread(shutil.rmtree, workdir, ignore_errors=True)
+    available = await asyncio.to_thread(_cached, cache, name, ids)
+    return web.json_response(
+        {"frame": name, "available": [str(i) for i in ids if i in available]}
+    )
+
+
+def _cached(cache: PreviewCache, name: str, ids: list[int]) -> set[int]:
+    return {i for i in ids if cache.get(name, i) is not None}
+
+
+def _work_dir(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="get-", dir=root))
+
+
+def _add_all(cache: PreviewCache, name: str, found: dict[int, Path]) -> None:
+    for photo_id, path in found.items():
+        cache.add(name, photo_id, path)
 
 
 async def preview(request: web.Request) -> web.StreamResponse:
@@ -491,7 +506,7 @@ async def preview(request: web.Request) -> web.StreamResponse:
     photo_id = _id(request.match_info["id"])
     frame = request.query.get("frame") or None
     name = _preview_frame(request.app[UNFRAMEO], frame)
-    path = request.app[PREVIEWS].get(name, photo_id)
+    path = await asyncio.to_thread(request.app[PREVIEWS].get, name, photo_id)
     if path is None:
         raise ApiError("missing_photo", "no preview of that photo is cached")
     return web.FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})

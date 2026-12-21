@@ -12,10 +12,13 @@ import contextlib
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 
 MAX_FILES = 300
 MAX_BYTES = 50 * 1024 * 1024
+# Frame folders only: fetches download into other folders under the root.
+_FRAME_DIR = re.compile(r"[0-9a-f]{16}")
 
 
 class PreviewCache:
@@ -68,6 +71,8 @@ class PreviewCache:
     def _trim(self) -> None:
         files: list[tuple[float, int, Path]] = []
         for path in self.root.glob("*/*"):
+            if not _FRAME_DIR.fullmatch(path.parent.name):
+                continue
             with contextlib.suppress(FileNotFoundError):
                 st = path.stat()
                 files.append((st.st_mtime, st.st_size, path))

@@ -103,6 +103,18 @@ def test_photo_as_dict_gives_the_id_as_a_string() -> None:
     }
 
 
+@pytest.mark.parametrize("ms", [253402300800000, 2**63 - 1])
+def test_parse_list_a_date_past_9999_is_no_date(ms: int) -> None:
+    """One photo with a garbage date must not break the whole listing."""
+    text = (
+        f'[{{"media_id":"7","type":0,"kind":"photo","capture_date_ms":{ms},'
+        f'"receive_date_ms":{ms},"is_visible":true}}]\n'
+    )
+    (photo,) = parse_list(text)
+    assert photo.taken is None
+    assert photo.received is None
+
+
 def test_parse_list_empty() -> None:
     assert parse_list(FIXTURES["list_empty"]["stdout"]) == []
 
@@ -236,6 +248,36 @@ async def test_previews_partial_failure_keeps_what_arrived(
     assert list(found) == [HA_ID]
 
 
+async def test_previews_timeout_keeps_what_arrived(fake: Fake, tmp_path: Path) -> None:
+    """Slow photos can run the fetch out of time after others were saved."""
+    fake.write_config()
+    fake.script(
+        get={
+            "exit": 1,
+            "stderr": "unframeo: photo 42: context deadline exceeded\n",
+            "write_files": {"2025-12-08_100000_1765190400123_preview.jpg": "ff"},
+        }
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    found = await fake.unframeo(timeouts=fast()).previews([HA_ID, 42], out)
+    assert list(found) == [HA_ID]
+
+
+async def test_previews_timeout_with_nothing_is_a_timeout(
+    fake: Fake, tmp_path: Path
+) -> None:
+    fake.write_config()
+    fake.script(
+        get={"exit": 1, "stderr": "unframeo: photo 42: context deadline exceeded\n"}
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(UnframeoError) as raised:
+        await fake.unframeo(timeouts=fast()).previews([42], out)
+    assert raised.value.code == "timeout"
+
+
 async def test_previews_nothing_fetched_is_an_error(fake: Fake, tmp_path: Path) -> None:
     fake.write_config()
     fake.script(get=response("get_preview_none"))
@@ -300,6 +342,18 @@ def test_cache_evicts_by_size(tmp_path: Path) -> None:
         os.utime(cache.get("frame1", i), (1000 + i, 1000 + i))
     assert cache.get("frame1", 1) is None
     assert cache.get("frame1", 3) is not None
+
+
+def test_cache_ignores_work_dirs_under_its_root(tmp_path: Path) -> None:
+    """Fetches download into a work dir under the root: those files are not
+    cached yet, so they neither count nor get evicted."""
+    cache = PreviewCache(tmp_path / "cache", max_files=2)
+    cache.add("frame1", 1, _file(tmp_path / "in" / "1.jpg"))
+    os.utime(cache.get("frame1", 1), (1000, 1000))
+    work = [_file(cache.root / "get-abc" / f"{i}_preview.jpg") for i in range(3)]
+    cache.add("frame1", 2, _file(tmp_path / "in" / "2.jpg"))
+    assert cache.get("frame1", 1) is not None
+    assert all(w.exists() for w in work)
 
 
 def test_cache_keep_only(tmp_path: Path) -> None:

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    issue_registry as ir,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
@@ -16,6 +20,7 @@ from .coordinator import (
     StatusCoordinator,
     UnframeoConfigEntry,
     UnframeoData,
+    orphan_issue_id,
 )
 from .history import SentHistory
 from .services import async_setup_services
@@ -72,6 +77,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
 
 async def async_unload_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> None:
+    """Removed by hand or by the repair: leave nothing behind."""
+    ir.async_delete_issue(hass, DOMAIN, orphan_issue_id(entry.entry_id))
+    await SentHistory(hass, entry.entry_id).async_remove()
+    await Slots(hass, entry.entry_id).async_remove()
 
 
 async def _async_options_updated(

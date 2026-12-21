@@ -75,3 +75,6 @@ class SentHistory:
 
     async def async_save(self) -> None:
         await self._store.async_save(self._data)
+
+    async def async_remove(self) -> None:
+        await self._store.async_remove()

@@ -31,7 +31,12 @@ from .slots import Slots, app_too_old
 
 _LOGGER = logging.getLogger(__name__)
 
+
 # Errors that mean the frame itself could not be reached or would not talk.
+def orphan_issue_id(entry_id: str) -> str:
+    return f"orphaned_{entry_id}"
+
+
 UNREACHABLE_CODES = {"unreachable", "timeout", "unpaired_on_frame", "not_authorised"}
 
 
@@ -94,7 +99,7 @@ class StatusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def _issue_id(self) -> str:
-        return f"orphaned_{self.config_entry.entry_id}"
+        return orphan_issue_id(self.config_entry.entry_id)
 
     async def _raise_orphan_issue(self) -> None:
         """The token was refused. If the app now has another instance id it

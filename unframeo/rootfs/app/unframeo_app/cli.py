@@ -53,7 +53,9 @@ _SHOWED = re.compile(r"^Showed (?P<n>\d+) item\(s\) on .+\.$", re.MULTILINE)
 # get names a preview [<date>_<time>_]<id>_preview.<ext>, with a negative id
 # written as n<digits> (main.go photoFileName).
 _PREVIEW = re.compile(r"(?:^|_)(?P<id>n?\d+)_preview\.[A-Za-z0-9]+$")
-_ID_TEXT = re.compile(r"^-?\d+\Z")
+# unframeo parses ids as int64; phone-app photos have negative ids (step 0).
+# ASCII digits only: int() would also take other scripts' digits.
+ID_TEXT = re.compile(r"^-?[0-9]+\Z")
 MIN_ID = -(2**63)
 MAX_ID = 2**63 - 1
 _ASKED = "Asked "
@@ -191,7 +193,7 @@ def _typed(data: dict[str, Any], key: str, kind: type, what: str) -> Any:
 
 def _id(value: Any) -> int | None:
     """A photo id as unframeo's JSON gives it: a decimal string in int64."""
-    if not isinstance(value, str) or not _ID_TEXT.match(value):
+    if not isinstance(value, str) or not ID_TEXT.match(value):
         return None
     number = int(value)
     return number if MIN_ID <= number <= MAX_ID else None

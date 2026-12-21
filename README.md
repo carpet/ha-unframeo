@@ -211,7 +211,8 @@ manage photos. They return `{requested}`. Needs app 0.3.0 or later.
 Deletes photos Home Assistant sent to a frame, never those from other
 people. **Final**, like `unframeo.delete`. Home Assistant remembers the last
 500 photos it sent to each frame; an id leaves that list once it is deleted
-through Home Assistant.
+through the integration's actions (a delete from the app's photo table is
+noticed at the next `delete_sent`, as already gone).
 
 | Field | Notes |
 |---|---|
@@ -220,8 +221,9 @@ through Home Assistant.
 | `slot` | Only photos sent with this `replace` name. |
 
 The frame is listed first, so photos already deleted on the frame are not
-asked for again. Without permission to view photos, every remembered id is
-sent. The action returns `{deleted, already_gone}`. Needs app 0.3.0 or later.
+asked for again. Needs the frame's permission to manage photos, which
+includes viewing them. The action returns `{deleted, already_gone}`. Needs
+app 0.3.0 or later.
 
 Clear out last week's snapshots every night:
 

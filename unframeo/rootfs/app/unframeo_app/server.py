@@ -10,14 +10,13 @@ import hmac
 import logging
 import os
 from pathlib import Path
-import re
 import shutil
 import tempfile
 from typing import Any
 
 from aiohttp import BodyPartReader, web
 
-from .cli import Unframeo, UnframeoError
+from .cli import ID_TEXT, MAX_ID, MIN_ID, Unframeo, UnframeoError
 from .previews import PreviewCache
 
 _LOGGER = logging.getLogger(__name__)
@@ -29,11 +28,7 @@ MAX_TAKEN_MS = 253_402_300_799_999
 RETRY_AFTER = 5
 MAX_DELETE = 100
 MAX_PREVIEWS = 20
-# unframeo parses ids as int64; phone-app photos have negative ids (step 0).
-MIN_ID = -(2**63)
-MAX_ID = 2**63 - 1
 INGRESS_IP = "172.30.32.2"
-_ID_TEXT = re.compile(r"^-?[0-9]+\Z")
 STATIC = Path(__file__).parent / "static"
 
 # The same table unframeo uses for URLs (download.go), so an upload is filed
@@ -182,7 +177,7 @@ def _id(value: Any) -> int:
     """A photo id: an integer, or a decimal string of one, since ids can
     exceed what a JavaScript number holds."""
     # bool is an int subclass, and 1.0 is not an id either.
-    if isinstance(value, str) and _ID_TEXT.match(value):
+    if isinstance(value, str) and ID_TEXT.match(value):
         value = int(value)
     if type(value) is not int or value == 0 or not MIN_ID <= value <= MAX_ID:
         raise ApiError("bad_request", "each id must be a non-zero 64-bit integer")

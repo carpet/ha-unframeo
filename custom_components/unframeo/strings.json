@@ -152,7 +152,7 @@
     },
     "delete_sent": {
       "name": "Delete photos Home Assistant sent",
-      "description": "Deletes the photos Home Assistant sent to a frame (it remembers the last 500 per frame), never those from other people. Final. Needs the frame's permission to manage photos; with permission to view it also skips photos already gone.",
+      "description": "Deletes the photos Home Assistant sent to a frame (it remembers the last 500 per frame), never those from other people. Final. Skips photos already gone from the frame. Needs the frame's permission to manage photos.",
       "fields": {
         "frame": {
           "name": "Frame",

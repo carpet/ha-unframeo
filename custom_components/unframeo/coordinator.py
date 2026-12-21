@@ -32,11 +32,11 @@ from .slots import Slots, app_too_old
 _LOGGER = logging.getLogger(__name__)
 
 
-# Errors that mean the frame itself could not be reached or would not talk.
 def orphan_issue_id(entry_id: str) -> str:
     return f"orphaned_{entry_id}"
 
 
+# Errors that mean the frame itself could not be reached or would not talk.
 UNREACHABLE_CODES = {"unreachable", "timeout", "unpaired_on_frame", "not_authorised"}
 
 
@@ -259,8 +259,9 @@ class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
 
     @callback
     def async_schedule_refresh(self) -> None:
-        """Refresh soon, after a change Home Assistant made. Debounced, so a
-        run of sends lists the frame once."""
+        """Refresh soon, after a change Home Assistant made. Debounced: the
+        first change lists at once, and any more within 10 s share one listing
+        at the end of that cooldown."""
         self.config_entry.async_create_background_task(
             self.hass, self.async_request_refresh(), f"{DOMAIN} photo count"
         )

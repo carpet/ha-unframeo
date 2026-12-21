@@ -83,7 +83,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) ->
     """Removed by hand or by the repair: leave nothing behind."""
     ir.async_delete_issue(hass, DOMAIN, orphan_issue_id(entry.entry_id))
     await SentHistory(hass, entry.entry_id).async_remove()
-    await Slots(hass, entry.entry_id).async_remove()
+    slots = Slots(hass, entry.entry_id)
+    await slots.async_load()
+    slots.clear_all_issues()
+    await slots.async_remove()
 
 
 async def _async_options_updated(

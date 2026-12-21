@@ -435,6 +435,62 @@ async def test_a_slot_stored_before_0_3_0_takes_a_chosen_id(
     assert state == {"id": chosen, "pending": [], "inflight": []}
 
 
+async def test_a_cancelled_replace_send_queues_its_id_for_deletion(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """Cancelled mid-upload, the frame may still have stored the photo."""
+    await _setup(hass, entry)
+    app.send_gate = asyncio.Event()
+    task = hass.async_create_task(_send(hass, "picture"))
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if app.uploads:
+            break
+    chosen = int(app.uploads[0].fields["id"])
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    app.send_gate.set()
+    state = _slots(hass_storage, entry)["picture"]
+    assert state["inflight"] == []
+    assert state["pending"] == [chosen]
+
+
+async def test_a_delete_during_a_slot_drain_does_not_fail_the_send(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """The delete action takes the old id out of the slot while the send's own
+    delete of it is still waiting."""
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.slots"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}.slots",
+        "data": {PEER_ID: {"picture": {"id": 5, "pending": [], "inflight": []}}},
+    }
+    await _setup(hass, entry)
+    gate = asyncio.Event()
+    app.delete_gate = gate
+    send = hass.async_create_task(_send(hass, "picture"))
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if app.deletes:
+            break
+    app.delete_gate = None  # the delete action goes straight through
+    await _call(hass, "delete", {"ids": [5]})
+    # The send's delete, still waiting, then finds the photo already gone.
+    app.delete_errors = [error("missing_photo", 404)]
+    gate.set()
+    response = await send
+    assert response["replaced"] == 5
+    state = _slots(hass_storage, entry)["picture"]
+    assert state["pending"] == []
+
+
 async def test_inflight_ids_left_by_a_restart_become_pending(
     hass: HomeAssistant,
     app: FakeApp,
@@ -596,16 +652,17 @@ async def test_delete_sent_in_chunks_of_100(
     assert [len(d["ids"]) for d in app.deletes] == [100, 100, 50]
 
 
-async def test_delete_sent_without_view_permission_uses_the_history(
+async def test_delete_sent_without_view_permission_is_refused(
     hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
 ) -> None:
+    """Managing includes viewing, so a refused listing means no deleting."""
     await _setup(hass, entry)
-    a = (await _send(hass))["id"]
+    await _send(hass)
     await hass.async_block_till_done(wait_background_tasks=True)
     app.photos_errors = [error("missing_permission", 403)]
-    response = await _call(hass, "delete_sent", {}, return_response=True)
-    assert response == {"deleted": 1, "already_gone": 0}
-    assert app.deleted_ids() == [a]
+    with pytest.raises(ServiceValidationError):
+        await _call(hass, "delete_sent", {})
+    assert app.deletes == []
 
 
 async def test_delete_sent_stops_on_another_list_error(
@@ -780,9 +837,19 @@ async def test_removing_the_entry_clears_its_issue_and_stores(
     with patch("conftest.TOKEN", "the-new-token"):
         await _refresh_status(hass, entry)
     assert _issue(hass, entry) is not None
+    registry = ir.async_get(hass)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"missing_permission_{PEER_ID}",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="missing_permission",
+    )
     assert await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert _issue(hass, entry) is None
+    assert registry.async_get_issue(DOMAIN, f"missing_permission_{PEER_ID}") is None
     assert f"{DOMAIN}.{entry.entry_id}.slots" not in hass_storage
     assert f"{DOMAIN}.{entry.entry_id}.sent" not in hass_storage
 

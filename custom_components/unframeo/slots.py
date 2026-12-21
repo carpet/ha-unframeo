@@ -254,7 +254,7 @@ class Slots:
                     )
                 elif err.code == "missing_permission":
                     # A retry cannot help until someone allows it.
-                    state["pending"].remove(photo_id)
+                    self._unqueue(state, photo_id)
                     dropped.add(photo_id)
                     _LOGGER.warning(
                         "Photo %s (slot %s on %s) not deleted: the frame does "
@@ -276,11 +276,17 @@ class Slots:
                     break
             else:
                 self._clear_issues(peer_id)
-            state["pending"].remove(photo_id)
+            self._unqueue(state, photo_id)
             await self._save()
             if self._on_deleted:
                 await self._on_deleted(peer_id, [photo_id])
         return tried, dropped
+
+    @staticmethod
+    def _unqueue(state: dict[str, Any], photo_id: int) -> None:
+        # A delete by other means may have taken it out during the await.
+        if photo_id in state["pending"]:
+            state["pending"].remove(photo_id)
 
     @staticmethod
     def _cap(state: dict[str, Any], slot: str, frame: str) -> None:
@@ -324,6 +330,10 @@ class Slots:
             translation_key=kind,
             translation_placeholders={"frame": frame},
         )
+
+    def clear_all_issues(self) -> None:
+        for peer_id in self._data:
+            self._clear_issues(peer_id)
 
     def _clear_issues(self, peer_id: str) -> None:
         for kind in ("missing_permission", "old_app"):

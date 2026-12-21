@@ -532,16 +532,13 @@ async def _async_delete_sent(hass: HomeAssistant, call: ServiceCall) -> ServiceR
     try:
         body = await api.photos(name)
     except UnframeoApiError as err:
-        if err.code != "missing_permission":
-            raise HomeAssistantError(f"Could not list {name}: {err}") from err
-        # Without view permission the history is all there is to go on.
-        todo, gone = candidates, []
-    else:
-        on_frame = {
-            int(p["id"]) for p in body.get("photos") or [] if isinstance(p, dict)
-        }
-        todo = [i for i in candidates if i in on_frame]
-        gone = [i for i in candidates if i not in on_frame]
+        # Managing photos includes viewing them, so this refusal is final.
+        if err.code == "missing_permission":
+            raise ServiceValidationError(MISSING_PERMISSION) from err
+        raise HomeAssistantError(f"Could not list {name}: {err}") from err
+    on_frame = {int(p["id"]) for p in body.get("photos") or [] if isinstance(p, dict)}
+    todo = [i for i in candidates if i in on_frame]
+    gone = [i for i in candidates if i not in on_frame]
     await _forget(entry, peer_id, gone)
     deleted = 0
     try:

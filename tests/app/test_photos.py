@@ -133,6 +133,8 @@ def test_parse_list_empty() -> None:
         '"is_visible":true}]\n',
         '[{"media_id":"9223372036854775808","kind":"photo","capture_date_ms":0,'
         '"receive_date_ms":0,"is_visible":true}]\n',
+        '[{"media_id":"\u0661\u0662","kind":"photo","capture_date_ms":0,'
+        '"receive_date_ms":0,"is_visible":true}]\n',
         '[{"media_id":"5","kind":"photo","capture_date_ms":"0","receive_date_ms":0,'
         '"is_visible":true}]\n',
         '[{"media_id":"5","kind":"photo","capture_date_ms":0,"receive_date_ms":0,'
@@ -149,6 +151,7 @@ def test_parse_list_empty() -> None:
         "numeric-id",
         "non-digit-id",
         "id-over-int64",
+        "non-ascii-digit-id",
         "string-date",
         "string-visible",
         "numeric-kind",

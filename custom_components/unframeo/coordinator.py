@@ -118,7 +118,6 @@ class StatusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             is_fixable=True,
             severity=ir.IssueSeverity.ERROR,
             translation_key="app_reinstalled" if reinstalled else "token_rejected",
-            translation_placeholders={"title": self.config_entry.title},
             data={"entry_id": self.config_entry.entry_id},
         )
 
@@ -256,6 +255,15 @@ class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
                 by_kind=by_kind,
             )
         return counts
+
+    def misses_a_frame(self) -> bool:
+        """A paired frame has no count yet: paired since the last listing, or
+        the app was too old then. A frame that could not be listed is held as
+        None, so it does not count as missing. (With an app still too old the
+        refresh this asks for returns at once, without a request.)"""
+        if self.data is None or not self.status.last_update_success:
+            return False
+        return any(f["name"] not in self.data for f in self.status.frames())
 
     @callback
     def async_schedule_refresh(self) -> None:

@@ -223,8 +223,9 @@ def parse_info(text: str) -> FrameInfo:
         reached_over, address = "relay", None
     else:
         raise UnframeoError("failed", f"unexpected info route {via!r}")
+    # Each is left out when zero, so a limit needs both.
     max_video = None
-    if "max_video_width" in data or "max_video_height" in data:
+    if "max_video_width" in data and "max_video_height" in data:
         max_video = (
             _typed(data, "max_video_width", int, "info"),
             _typed(data, "max_video_height", int, "info"),

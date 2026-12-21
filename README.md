@@ -59,8 +59,9 @@ One device per paired frame, with:
 The frame is checked when Home Assistant starts, then once an hour by default
 (integration options). Each check connects to the frame. A send also updates
 "reachable" and "last sent". The photo count is read when Home Assistant
-starts, every 6 hours, shortly after each send, delete, hide or show, and on
-`homeassistant.update_entity`.
+starts, every 6 hours, when a frame is newly paired, shortly after each send,
+delete, hide or show through Home Assistant's actions (not the app's photo
+table), and on `homeassistant.update_entity`.
 
 ## Action: `unframeo.send`
 

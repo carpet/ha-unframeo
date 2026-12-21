@@ -68,6 +68,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     @callback
     def frames_changed() -> None:
         _remove_forgotten_frames(hass, entry)
+        if photos.misses_a_frame():
+            photos.async_schedule_refresh()
 
     entry.async_on_unload(status.async_add_listener(frames_changed))
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))

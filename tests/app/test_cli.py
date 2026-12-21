@@ -61,6 +61,16 @@ def test_parse_info_relay_without_optional_lines() -> None:
     assert info.may_view is True
 
 
+@pytest.mark.parametrize("key", ["max_video_width", "max_video_height"])
+def test_parse_info_with_one_video_limit_has_none(key: str) -> None:
+    """Each is left out when zero (omitempty), so one can come alone."""
+    info = parse_info(
+        '{"frame": "frame1", "via": "the relay", "name": "K", "screen_width": 1,'
+        f' "screen_height": 1, "may_view": true, "may_manage": true, "{key}": 720}}\n'
+    )
+    assert info.max_video is None
+
+
 @pytest.mark.parametrize(
     "text",
     [

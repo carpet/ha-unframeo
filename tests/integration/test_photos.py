@@ -311,6 +311,21 @@ async def test_photo_count_does_not_poll_an_old_app(
     await _setup(hass, entry)
     assert fake_app.photos_calls == []
     assert hass.states.get(COUNT).state == STATE_UNAVAILABLE
+    # Nor after a status poll, though the count holds no frames.
+    await entry.runtime_data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert fake_app.photos_calls == []
+
+
+async def test_photo_count_is_read_for_a_newly_paired_frame(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """Not left unavailable until the next 6-hourly poll."""
+    await _setup(hass, entry)
+    app.status = status_body(["frame1", "hall"], version="0.3.0", may_manage=True)
+    await entry.runtime_data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get("sensor.hall_photos").state == "3"
 
 
 # Chosen ids for replace slots (the lost-answer case)

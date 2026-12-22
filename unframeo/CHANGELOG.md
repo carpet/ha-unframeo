@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1
+
+- The photo count is read again at the next frame check that reaches a frame
+  it could not list (one that was off, or that has since given permission to
+  view photos), not only every 6 hours.
+- A frame check or photo count that failed because the app could not be
+  reached is tried again as soon as the app answers.
+- The device lookup in action responses no longer uses a call Home Assistant
+  deprecated (it stops working in 2027.8.0).
+- The app itself is unchanged.
+
 ## 0.3.0
 
 - List, hide and show photos: the `unframeo.list_photos` (response only),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import (
@@ -65,13 +67,47 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
 
     entry.async_create_background_task(hass, first_polls(), f"{DOMAIN} first polls")
 
+    # A poll that failed as a whole (the app restarting, say) is asked again
+    # as soon as the app answers, not at its next interval. Info first, then
+    # photos: the app runs one command at a time.
+    retry: list[asyncio.Task[None]] = []
+
+    def retrying() -> bool:
+        return bool(retry) and not retry[0].done()
+
+    async def retry_failed_polls() -> None:
+        if not info.last_update_success:
+            await info.async_refresh()
+        if not photos.last_update_success:
+            await photos.async_refresh()
+
     @callback
     def frames_changed() -> None:
         _remove_forgotten_frames(hass, entry)
-        if photos.misses_a_frame():
+        if not status.last_update_success or retrying():
+            return
+        if not (info.last_update_success and photos.last_update_success):
+            retry[:] = [
+                entry.async_create_background_task(
+                    hass, retry_failed_polls(), f"{DOMAIN} retry polls"
+                )
+            ]
+        elif photos.misses_a_frame():
+            photos.async_schedule_refresh()
+
+    # After an info poll only: a send lists once its slot delete is done, and
+    # a retry lists after its info poll anyway.
+    @callback
+    def frames_reached() -> None:
+        if info.from_send or not (
+            info.last_update_success and photos.last_update_success
+        ):
+            return
+        if photos.waits_for_frame(info.data):
             photos.async_schedule_refresh()
 
     entry.async_on_unload(status.async_add_listener(frames_changed))
+    entry.async_on_unload(info.async_add_listener(frames_reached))
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

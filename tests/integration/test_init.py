@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import patch
 
 from aiohttp import web
 from conftest import PEER_ID, FakeApp, error, status_body
@@ -12,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.unframeo.api import CannotConnect
 from custom_components.unframeo.const import DOMAIN
 
 REACHABLE = "binary_sensor.frame1_reachable"
@@ -108,6 +110,40 @@ async def test_app_unreachable_makes_entities_unavailable(
     await setup.runtime_data.info.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get(REACHABLE).state == STATE_UNAVAILABLE
+
+
+async def test_frame_sensors_return_when_the_app_comes_back(
+    hass: HomeAssistant, setup: MockConfigEntry
+) -> None:
+    """An info poll that met the app restarting is not left until the next
+    hourly poll: the next status poll that works asks again."""
+    data = setup.runtime_data
+    with patch.object(data.api, "info", side_effect=CannotConnect("restarting")):
+        await data.info.async_refresh()
+    assert hass.states.get(REACHABLE).state == STATE_UNAVAILABLE
+    await data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(REACHABLE).state == STATE_ON
+
+
+async def test_one_retry_at_a_time(
+    hass: HomeAssistant, setup: MockConfigEntry, fake_app: FakeApp
+) -> None:
+    """Status polls while a retry waits on a slow frame start no second one."""
+    data = setup.runtime_data
+    with patch.object(data.api, "info", side_effect=CannotConnect("restarting")):
+        await data.info.async_refresh()
+    calls = len(fake_app.info_calls)
+    fake_app.info_gate = asyncio.Event()
+    await data.status.async_refresh()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    await data.status.async_refresh()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    fake_app.info_gate.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(fake_app.info_calls) == calls + 1
 
 
 async def test_forgotten_frame_removes_device(

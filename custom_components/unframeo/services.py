@@ -282,10 +282,14 @@ def _target(
     raise ServiceValidationError(f"{device.name} is not a paired frame")
 
 
-def _device_for(hass: HomeAssistant, peer_id: str | None) -> str | None:
+def _device_for(
+    hass: HomeAssistant, entry: UnframeoConfigEntry, peer_id: str | None
+) -> str | None:
     if not peer_id:
         return None
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, peer_id)})
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, peer_id), entry.entry_id
+    )
     return device.id if device else None
 
 
@@ -417,7 +421,10 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
         await status.async_refresh()
         frame_info = _frame_named(status, sent_to)
     peer_id = frame_info["peer_id"] if frame_info else None
-    response: dict[str, Any] = {"id": photo_id, "frame": _device_for(hass, peer_id)}
+    response: dict[str, Any] = {
+        "id": photo_id,
+        "frame": _device_for(hass, entry, peer_id),
+    }
     if peer_id:
         await entry.runtime_data.history.async_record(peer_id, photo_id, now, slot)
     if ATTR_REPLACE in call.data:
@@ -487,7 +494,7 @@ async def _async_list_photos(hass: HomeAssistant, call: ServiceCall) -> ServiceR
             raise ServiceValidationError(MISSING_VIEW_PERMISSION) from err
         raise HomeAssistantError(str(err)) from err
     return {
-        "frame": _device_for(hass, found["peer_id"]),
+        "frame": _device_for(hass, entry, found["peer_id"]),
         "photos": body.get("photos") or [],
     }
 

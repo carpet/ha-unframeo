@@ -34,6 +34,7 @@ from pytest_homeassistant_custom_component.common import (
 import voluptuous as vol
 import yaml
 
+from custom_components.unframeo.api import CannotConnect
 from custom_components.unframeo.const import DOMAIN
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF" + b"\x01" * 32
@@ -326,6 +327,154 @@ async def test_photo_count_is_read_for_a_newly_paired_frame(
     await entry.runtime_data.status.async_refresh()
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get("sensor.hall_photos").state == "3"
+
+
+async def _next_info_poll(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    freezer.tick(timedelta(minutes=60, seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_photo_count_is_read_when_an_unreachable_frame_comes_back(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Not left unavailable until the next 6-hourly poll (seen live)."""
+    app.info_errors = [error("unreachable", 504)]
+    app.photos_errors = [error("unreachable", 504)]
+    await _setup(hass, entry)
+    assert hass.states.get(COUNT).state == STATE_UNAVAILABLE
+    await _next_info_poll(hass, freezer)
+    assert hass.states.get(COUNT).state == "3"
+
+
+async def test_a_frame_that_hides_its_photos_is_listed_once_per_info_poll(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """So permission given later shows within an info poll, at one listing
+    per poll."""
+    app.photos_errors = [error("missing_permission", 403) for _ in range(3)]
+    await _setup(hass, entry)
+    calls = len(app.photos_calls)
+    await _next_info_poll(hass, freezer)
+    await _next_info_poll(hass, freezer)
+    assert len(app.photos_calls) == calls + 2
+
+
+async def test_an_unreachable_frame_that_stays_off_is_not_listed_again(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    app.info_errors = [error("unreachable", 504) for _ in range(2)]
+    app.photos_errors = [error("unreachable", 504)]
+    await _setup(hass, entry)
+    calls = len(app.photos_calls)
+    await _next_info_poll(hass, freezer)
+    assert len(app.photos_calls) == calls
+
+
+async def test_photo_count_is_read_when_the_app_comes_back(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """A listing that met the app restarting is not left until the next
+    6-hourly poll: the next status poll that works asks again."""
+    await _setup(hass, entry)
+    data = entry.runtime_data
+    with patch.object(data.api, "photos", side_effect=CannotConnect("restarting")):
+        await data.photos.async_refresh()
+    assert hass.states.get(COUNT).state == STATE_UNAVAILABLE
+    app.photos = [photo(PHOTO_ID)]
+    await data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(COUNT).state == "1"
+
+
+async def test_a_failed_info_poll_does_not_list_a_frame(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """The info data kept from before says nothing about the frame now."""
+    app.photos_errors = [error("missing_permission", 403)]
+    await _setup(hass, entry)
+    calls = len(app.photos_calls)
+    data = entry.runtime_data
+    with patch.object(data.api, "info", side_effect=CannotConnect("restarting")):
+        await data.info.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(app.photos_calls) == calls
+
+
+async def test_device_lookups_are_not_deprecated(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """async_get_device stops working in Home Assistant 2027.8.0."""
+    await _setup(hass, entry)
+    with patch.object(
+        dr.DeviceRegistry,
+        "async_get_device",
+        side_effect=AssertionError("deprecated lookup"),
+    ):
+        sent = await _send(hass)
+        listed = await _call(hass, "list_photos", {}, return_response=True)
+    assert sent["frame"] == listed["frame"] == _device_id(hass)
+
+
+async def test_a_send_to_a_frame_without_a_count_lists_it_after_the_delete(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """The send's own state update is not an info poll: the only listing is
+    the one the send asks for after its slot delete."""
+    hass_storage[f"{DOMAIN}.{entry.entry_id}.slots"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}.slots",
+        "data": {PEER_ID: {"picture": {"id": 5, "pending": [], "inflight": []}}},
+    }
+    app.photos_errors = [error("missing_permission", 403)]
+    await _setup(hass, entry)
+    app.events.clear()
+    app.delete_gate = asyncio.Event()
+    task = hass.async_create_task(_send(hass, "picture"))
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if "delete" in app.events:
+            break
+    for _ in range(10):
+        await asyncio.sleep(0.01)
+    while_deleting = list(app.events)
+    app.delete_gate.set()
+    await task
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert while_deleting == ["send", "delete"]
+    assert app.events == ["send", "delete", "photos"]
+
+
+async def test_a_retry_lists_a_frame_without_a_count_once(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """The retry's info poll does not also start a listing of its own."""
+    app.photos_errors = [error("missing_permission", 403)]
+    await _setup(hass, entry)
+    data = entry.runtime_data
+    down = CannotConnect("restarting")
+    with (
+        patch.object(data.api, "info", side_effect=down),
+        patch.object(data.api, "photos", side_effect=down),
+    ):
+        await data.info.async_refresh()
+        await data.photos.async_refresh()
+    calls = len(app.photos_calls)
+    await data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(app.photos_calls) == calls + 1
 
 
 # Chosen ids for replace slots (the lost-answer case)

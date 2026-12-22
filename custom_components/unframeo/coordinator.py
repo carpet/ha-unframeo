@@ -153,6 +153,8 @@ class InfoCoordinator(DataUpdateCoordinator[dict[str, FrameState]]):
         )
         self.api = api
         self.status = status
+        # True while listeners hear of a send rather than a poll.
+        self.from_send = False
 
     async def _async_update_data(self) -> dict[str, FrameState]:
         if not self.status.last_update_success:
@@ -193,12 +195,17 @@ class InfoCoordinator(DataUpdateCoordinator[dict[str, FrameState]]):
             if ok
             else replace(prev, reachable=False)
         )
-        self.async_set_updated_data(data)
+        self.from_send = True
+        try:
+            self.async_set_updated_data(data)
+        finally:
+            self.from_send = False
 
 
 class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
     """How many photos each frame holds, every 6 hours and shortly after each
-    change Home Assistant makes. None for a frame that could not be listed."""
+    change Home Assistant makes. None for a frame that could not be listed,
+    asked again at each info poll that reaches it."""
 
     config_entry: UnframeoConfigEntry
 
@@ -259,11 +266,23 @@ class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
     def misses_a_frame(self) -> bool:
         """A paired frame has no count yet: paired since the last listing, or
         the app was too old then. A frame that could not be listed is held as
-        None, so it does not count as missing. (With an app still too old the
-        refresh this asks for returns at once, without a request.)"""
+        None, so it does not count as missing: waits_for_frame covers it.
+        (With an app still too old the refresh this asks for returns at once,
+        without a request.)"""
         if self.data is None or not self.status.last_update_success:
             return False
         return any(f["name"] not in self.data for f in self.status.frames())
+
+    def waits_for_frame(self, frames: dict[str, FrameState] | None) -> bool:
+        """A frame that was not listed last time (off, or it would not show
+        its photos) is reachable now. Listing it again once per info poll also
+        picks up permission given since."""
+        if not self.data:
+            return False
+        return any(
+            count is None and (frames or {}).get(name, FrameState()).reachable
+            for name, count in self.data.items()
+        )
 
     @callback
     def async_schedule_refresh(self) -> None:

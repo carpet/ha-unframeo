@@ -61,7 +61,10 @@ The frame is checked when Home Assistant starts, then once an hour by default
 "reachable" and "last sent". The photo count is read when Home Assistant
 starts, every 6 hours, when a frame is newly paired, shortly after each send,
 delete, hide or show through Home Assistant's actions (not the app's photo
-table), and on `homeassistant.update_entity`.
+table), at each frame check that reaches a frame it could not list, and on
+`homeassistant.update_entity`. A check or count that failed because the app
+could not be reached (while it restarts, say) is tried again within a minute
+of the app answering.
 
 ## Action: `unframeo.send`
 

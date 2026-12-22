@@ -20,13 +20,18 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    restore_state,
+)
 from homeassistant.setup import async_setup_component
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
     mock_restore_cache,
+    mock_restore_cache_with_extra_data,
 )
 import voluptuous as vol
 import yaml
@@ -336,17 +341,6 @@ async def test_may_manage_keeps_its_last_answer(
     assert hass.states.get(MAY_MANAGE).state == STATE_ON
 
 
-@pytest.mark.parametrize("state", [STATE_ON, STATE_OFF])
-async def test_may_manage_is_restored(
-    hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry, state: str
-) -> None:
-    mock_restore_cache(hass, [State(MAY_MANAGE, state)])
-    fake_app.status = status_body(version="0.2.0", may_manage=None)
-    fake_app.info_errors = [error("unreachable", 504)]  # the frame is off
-    await _setup(hass, entry)
-    assert hass.states.get(MAY_MANAGE).state == state
-
-
 async def test_may_manage_follows_an_info_poll(
     hass: HomeAssistant,
     fake_app: FakeApp,
@@ -376,10 +370,49 @@ async def test_may_manage_follows_an_info_poll(
 async def test_a_fresh_answer_replaces_a_restored_one(
     hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry
 ) -> None:
-    mock_restore_cache(hass, [State(MAY_MANAGE, STATE_ON)])
+    mock_restore_cache_with_extra_data(
+        hass, [(State(MAY_MANAGE, STATE_ON), {"is_on": True})]
+    )
     fake_app.status = status_body(version="0.2.0", may_manage=False)
     await _setup(hass, entry)
     assert hass.states.get(MAY_MANAGE).state == STATE_OFF
+
+
+@pytest.mark.parametrize(("saved", "state"), [(True, STATE_ON), (False, STATE_OFF)])
+async def test_may_manage_survives_a_restart_while_the_app_is_down(
+    hass: HomeAssistant,
+    fake_app: FakeApp,
+    entry: MockConfigEntry,
+    saved: bool,
+    state: str,
+) -> None:
+    """Also when HA saved the state as unavailable (the app was down): the
+    answer is in the extra data."""
+    mock_restore_cache_with_extra_data(
+        hass, [(State(MAY_MANAGE, STATE_UNAVAILABLE), {"is_on": saved})]
+    )
+    fake_app.status = status_body(version="0.2.0", may_manage=None)
+    fake_app.info_errors = [error("unreachable", 504)]
+    await _setup(hass, entry)
+    assert hass.states.get(MAY_MANAGE).state == state
+
+
+async def test_may_manage_saves_its_answer_while_unavailable(
+    hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry
+) -> None:
+    fake_app.status = status_body(version="0.2.0", may_manage=True)
+    await _setup(hass, entry)
+    assert fake_app.server is not None
+    await fake_app.server.close()  # the app goes down
+    await entry.runtime_data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(MAY_MANAGE).state == STATE_UNAVAILABLE
+    stored = {
+        s.state.entity_id: s.extra_data
+        for s in restore_state.async_get(hass).async_get_stored_states()
+    }
+    assert stored[MAY_MANAGE] is not None
+    assert stored[MAY_MANAGE].as_dict() == {"is_on": True}
 
 
 async def test_may_manage_is_unknown_with_nothing_restored(

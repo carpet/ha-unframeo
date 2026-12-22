@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
@@ -46,13 +49,25 @@ class ReachableSensor(FrameEntity, BinarySensorEntity):
         return self.frame_state.reachable
 
 
+@dataclass
+class LastAnswer(ExtraStoredData):
+    """Saved even while the sensor is unavailable (the app down), when the
+    state itself says nothing."""
+
+    is_on: bool | None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"is_on": self.is_on}
+
+
 class MayManageSensor(
     CoordinatorEntity[StatusCoordinator], BinarySensorEntity, RestoreEntity
 ):
     """Whether the frame lets Home Assistant delete photos, from the app's
-    cache (status, every minute). The app forgets on a restart and learns
-    again only when a command reaches the frame, so the last answer is kept
-    (and restored) meanwhile. Unknown until the first answer."""
+    cache (status, every minute and after each frame check). The app forgets
+    on a restart and learns again only when a command reaches the frame, so
+    the last answer is kept (and restored) meanwhile. Unknown until the first
+    answer."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "may_manage_photos"
@@ -70,9 +85,15 @@ class MayManageSensor(
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        if (last := await self.async_get_last_state()) is not None:
-            self._attr_is_on = {STATE_ON: True, STATE_OFF: False}.get(last.state)
+        extra = await self.async_get_last_extra_data()
+        saved = extra.as_dict().get("is_on") if extra is not None else None
+        if isinstance(saved, bool):
+            self._attr_is_on = saved
         self._read_status()
+
+    @property
+    def extra_restore_state_data(self) -> LastAnswer:
+        return LastAnswer(self._attr_is_on)
 
     @callback
     def _handle_coordinator_update(self) -> None:

@@ -99,11 +99,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     # a retry lists after its info poll anyway.
     @callback
     def frames_reached() -> None:
-        if info.from_send or not (
-            info.last_update_success and photos.last_update_success
-        ):
+        if info.from_send or not info.last_update_success:
             return
-        if photos.waits_for_frame(info.data):
+        # The poll may have taught the app whether the frame lets HA manage
+        # photos: show it now, not at the next status poll.
+        entry.async_create_task(hass, status.async_request_refresh())
+        if photos.last_update_success and photos.waits_for_frame(info.data):
             photos.async_schedule_refresh()
 
     entry.async_on_unload(status.async_add_listener(frames_changed))

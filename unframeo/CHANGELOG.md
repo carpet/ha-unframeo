@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+- The "may manage photos" sensor keeps its last answer, also across restarts,
+  instead of going unknown while the app or Home Assistant restarts or the
+  frame is off.
+- It also updates straight after a frame check, not up to a minute later.
+- The app itself is unchanged.
+
 ## 0.3.1
 
 - The photo count is read again at the next frame check that reaches a frame

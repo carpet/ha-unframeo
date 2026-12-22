@@ -53,7 +53,7 @@ One device per paired frame, with:
 | `binary_sensor.<frame>_reachable` | Whether the frame answered the last check or send |
 | `sensor.<frame>_last_sent` | When Home Assistant last sent it a photo; attribute `photo_id` is that photo's id |
 | `sensor.<frame>_reached_over` | Diagnostic: `local` (directly) or `relay` (through Frameo's servers) |
-| `binary_sensor.<frame>_may_manage_photos` | Diagnostic: whether the frame lets Home Assistant delete photos; unknown until the app has learnt it |
+| `binary_sensor.<frame>_may_manage_photos` | Diagnostic: whether the frame lets Home Assistant delete photos; unknown until the app has first learnt it, then keeps its last answer (also across restarts) until a command reaches the frame again |
 | `sensor.<frame>_photos` | How many photos the frame holds, from every sender; attributes `visible`, `hidden`, and a count per kind (`photo`, `video`, `greeting`). Unavailable without the frame's permission to view photos, or with an app older than 0.3.0 |
 
 The frame is checked when Home Assistant starts, then once an hour by default

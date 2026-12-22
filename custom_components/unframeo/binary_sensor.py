@@ -6,10 +6,11 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
@@ -45,9 +46,13 @@ class ReachableSensor(FrameEntity, BinarySensorEntity):
         return self.frame_state.reachable
 
 
-class MayManageSensor(CoordinatorEntity[StatusCoordinator], BinarySensorEntity):
+class MayManageSensor(
+    CoordinatorEntity[StatusCoordinator], BinarySensorEntity, RestoreEntity
+):
     """Whether the frame lets Home Assistant delete photos, from the app's
-    cache (status, every minute). Unknown until the app has learnt it."""
+    cache (status, every minute). The app forgets on a restart and learns
+    again only when a command reaches the frame, so the last answer is kept
+    (and restored) meanwhile. Unknown until the first answer."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "may_manage_photos"
@@ -63,8 +68,19 @@ class MayManageSensor(CoordinatorEntity[StatusCoordinator], BinarySensorEntity):
             manufacturer="Frameo",
         )
 
-    @property
-    def is_on(self) -> bool | None:
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_state()) is not None:
+            self._attr_is_on = {STATE_ON: True, STATE_OFF: False}.get(last.state)
+        self._read_status()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._read_status()
+        super()._handle_coordinator_update()
+
+    def _read_status(self) -> None:
         frame = self.coordinator.frame_by_peer(self._peer_id)
         value = frame.get("may_manage") if frame else None
-        return value if isinstance(value, bool) else None
+        if isinstance(value, bool):
+            self._attr_is_on = value

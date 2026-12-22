@@ -3,19 +3,29 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 from pathlib import Path
 from unittest.mock import patch
 
 from conftest import PEER_ID, PHOTO_ID, FakeApp, error, status_body
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.camera import Image
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNKNOWN, EntityCategory
+from homeassistant.const import (
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+)
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
+    async_fire_time_changed,
     mock_restore_cache,
 )
 import voluptuous as vol
@@ -305,6 +315,80 @@ async def test_may_manage_sensor(
     assert hass.states.get(MAY_MANAGE).state == state
     reg = er.async_get(hass).async_get(MAY_MANAGE)
     assert reg.entity_category == EntityCategory.DIAGNOSTIC
+
+
+async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_may_manage_keeps_its_last_answer(
+    hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """The app forgets on a restart; the frame's setting has not changed."""
+    fake_app.status = status_body(version="0.2.0", may_manage=True)
+    await _setup(hass, entry)
+    assert hass.states.get(MAY_MANAGE).state == STATE_ON
+    fake_app.status = status_body(version="0.2.0", may_manage=None)
+    await entry.runtime_data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(MAY_MANAGE).state == STATE_ON
+
+
+@pytest.mark.parametrize("state", [STATE_ON, STATE_OFF])
+async def test_may_manage_is_restored(
+    hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry, state: str
+) -> None:
+    mock_restore_cache(hass, [State(MAY_MANAGE, state)])
+    fake_app.status = status_body(version="0.2.0", may_manage=None)
+    fake_app.info_errors = [error("unreachable", 504)]  # the frame is off
+    await _setup(hass, entry)
+    assert hass.states.get(MAY_MANAGE).state == state
+
+
+async def test_may_manage_follows_an_info_poll(
+    hass: HomeAssistant,
+    fake_app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Without waiting for the next status poll (60 s); the status refresh
+    after setup's info poll holds the next one for its 10 s cooldown."""
+    fake_app.status = status_body(version="0.2.0", may_manage=None)
+    fake_app.info_errors = [error("unreachable", 504)]
+    await _setup(hass, entry)
+    assert hass.states.get(MAY_MANAGE).state == STATE_UNKNOWN
+    fake_app.status = status_body(version="0.2.0", may_manage=True)
+    assert await async_setup_component(hass, "homeassistant", {})
+    await hass.services.async_call(
+        "homeassistant",
+        "update_entity",
+        {"entity_id": "binary_sensor.frame1_reachable"},
+        blocking=True,
+    )
+    freezer.tick(timedelta(seconds=11))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(MAY_MANAGE).state == STATE_ON
+
+
+async def test_a_fresh_answer_replaces_a_restored_one(
+    hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry
+) -> None:
+    mock_restore_cache(hass, [State(MAY_MANAGE, STATE_ON)])
+    fake_app.status = status_body(version="0.2.0", may_manage=False)
+    await _setup(hass, entry)
+    assert hass.states.get(MAY_MANAGE).state == STATE_OFF
+
+
+async def test_may_manage_is_unknown_with_nothing_restored(
+    hass: HomeAssistant, fake_app: FakeApp, entry: MockConfigEntry
+) -> None:
+    mock_restore_cache(hass, [State(MAY_MANAGE, STATE_UNAVAILABLE)])
+    fake_app.status = status_body(version="0.2.0", may_manage=None)
+    await _setup(hass, entry)
+    assert hass.states.get(MAY_MANAGE).state == STATE_UNKNOWN
 
 
 # Send returns the frame, and the last id is kept

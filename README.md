@@ -262,8 +262,8 @@ Add mailbox**. Each mailbox sends to one frame; add more for more frames.
 | Folder | Where to look for new emails (`INBOX`). |
 | Frame | Where the pictures go. |
 | Allowed senders | Only emails from these addresses are sent. |
-| Trusted server name | See below. Filled in from the newest email when you add the mailbox. |
-| Trust the mailbox's own filtering | Off. Skips the check below; only for providers that write no `Authentication-Results` header. |
+| Trusted server name | See below. Filled in from the newest email when you add the mailbox, so send it a test email first and check that the email shown is yours. |
+| Trust the mailbox's own filtering | Off. Accepts emails the trusted server wrote no verdict for; only for providers that write no `Authentication-Results` header. An email the trusted server did not pass, or that any server marked `dmarc=fail`, is still refused. |
 | Caption from the subject | On: each picture is captioned with the subject, without `Re:`/`Fwd:`, at most 100 characters. |
 | Move done emails to | Empty: done emails are only marked read. |
 | Check interval | Minutes between checks (5). |
@@ -273,14 +273,22 @@ Add mailbox**. Each mailbox sends to one frame; add more for more frames.
 enough. Your provider records its own check of each email in an
 `Authentication-Results` header that starts with its server's name (for
 example `mx.google.com`). Only that server's headers count, and the newest
-must show DMARC passing for the sender's domain, or DKIM signed by that
-domain. Emails passed on by a forwarder often fail this and are refused. To
+must show DMARC passing for the sender's domain (named in `header.from`), or
+DKIM signed by that domain. A `dmarc=fail` from any server refuses the email,
+as does a From or `Authentication-Results` header that is malformed. Emails passed on by a forwarder often fail this and are refused. To
 find the name, open an email's original source (Show original, View source)
 and look at the first `Authentication-Results` line.
 
+**What the check does not cover.** It proves who wrote an email, not that they
+meant it for the frame: the recipient is not checked, so that Bcc and aliases
+work. Someone who has an original signed email from an allowed sender, with
+its pictures, could send it on to the mailbox and those pictures would show.
+They cannot change the pictures. Keep the mailbox's address to the people who
+use it.
+
 **What is sent.** Attachments whose contents are JPEG, PNG, GIF, WebP or
 HEIC pictures (pictures inside the email's text, such as signature logos,
-are ignored). At most 25 MB a picture and 20 an email; an email over 40 MB
+are ignored). Pictures inside an attached email are not sent. At most 25 MB a picture and 20 an email; an email over 40 MB
 is refused without being downloaded. Whether the frame shows HEIC is not yet
 checked.
 
@@ -305,7 +313,7 @@ mailbox.
 Each email handled fires an `unframeo_email` event with `mailbox`, `frame`
 (device id), `sender`, `subject`, `sent` (photo ids) and `refused` (a list
 of `{filename, reason}`; reasons `not_allowed`, `not_authenticated`,
-`bad_sender`, `too_big`, `too_many`, `not_a_picture`, `send_failed`,
+`bad_sender`, `unreadable`, `too_big`, `too_many`, `not_a_picture`, `send_failed`,
 `frame_unreachable`). Home Assistant keeps events in its history, so the
 sender's address and the subject are kept there too. To be told:
 

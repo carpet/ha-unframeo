@@ -224,7 +224,7 @@
       "step": {
         "user": {
           "title": "Add a mailbox for pictures",
-          "description": "Pictures emailed as attachments from an allowed sender go to the frame. Use a mailbox for nothing else: emails opened first in a mail app or webmail are skipped.",
+          "description": "Pictures emailed as attachments from an allowed sender go to the frame. Use a mailbox for nothing else: emails opened first in a mail app or webmail are skipped. First send it a test email from your own address on another account: the next step reads your provider's name from the newest email.",
           "data": {
             "server": "IMAP server",
             "port": "Port",
@@ -254,14 +254,14 @@
         },
         "senders": {
           "title": "Check who sent each email",
-          "description": "From is easy to forge, so the mailbox provider's own check must pass too. Found in the newest email: {detected}. Correct it if that email did not come through your provider.",
+          "description": "From is easy to forge, so the mailbox provider's own check must pass too. Its server name is read from the newest email.\n\nName found: {detected}\n\nFrom: {email_from}\n\nSubject: {email_subject}\n\nDate: {email_date}\n\nOnly continue with this name if that is the test email you sent. If not, close this, send a test email and add the mailbox again.",
           "data": {
             "trusted_server": "Trusted server name",
             "trust_mailbox": "Trust the mailbox's own filtering"
           },
           "data_description": {
             "trusted_server": "The name your mailbox provider writes at the start of the Authentication-Results header. Only that server's verdict counts.",
-            "trust_mailbox": "Send emails from allowed addresses even without the provider's verdict. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
+            "trust_mailbox": "Accept emails from allowed addresses when the trusted server wrote no verdict. An email it did not pass, or that any server marked dmarc=fail, is still refused. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
           }
         },
         "reconfigure": {
@@ -295,7 +295,7 @@
             "check_interval": "Minutes between checks of the mailbox.",
             "daily_cap": "The most pictures sent in 24 hours. Over it the rest wait.",
             "trusted_server": "The name your mailbox provider writes at the start of the Authentication-Results header. Only that server's verdict counts.",
-            "trust_mailbox": "Send emails from allowed addresses even without the provider's verdict. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
+            "trust_mailbox": "Accept emails from allowed addresses when the trusted server wrote no verdict. An email it did not pass, or that any server marked dmarc=fail, is still refused. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
           }
         }
       },
@@ -304,7 +304,8 @@
         "cannot_connect": "Cannot reach the IMAP server over TLS.",
         "bad_folder": "The mailbox has no such folder.",
         "bad_senders": "Each allowed sender must be one email address.",
-        "trusted_server_required": "Give the trusted server name, or trust the mailbox's own filtering."
+        "trusted_server_required": "Give the trusted server name, or trust the mailbox's own filtering.",
+        "bad_trusted_server": "That is a result, not a server name: a name has no = in it. If your provider writes no name, leave it empty."
       },
       "abort": {
         "not_loaded": "Set up the unframeo app first.",

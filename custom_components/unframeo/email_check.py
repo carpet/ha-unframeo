@@ -3,12 +3,13 @@ pictures, mark the email done (PLAN.md 20.2 to 20.4)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email import policy
+from email.errors import MisplacedEnvelopeHeaderDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
-from email.utils import getaddresses
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -58,7 +59,17 @@ FRAME_CODES = UNREACHABLE_CODES | {"not_paired"}
 APP_CODES = {"busy", "cannot_connect", "unauthorised"}
 
 _PREFIX = re.compile(r"^(?:\s*(?:re|fwd?|fw)\s*:)+", re.IGNORECASE)
-_COMMENT = re.compile(r"\([^()]*\)")
+AUTH_RESULTS = "Authentication-Results"
+_ADDRESS = r"([a-z0-9!#$%&'*+/=?^_`{|}~.-]+@[a-z0-9.-]+)"
+# `address` or `name <address>`. The name is words, quoted strings and simple
+# comments; an unquoted @ < > , ; : in it is refused, as mail servers differ
+# in how they read those.
+_FROM = re.compile(
+    r"[ \t]*(?:"
+    r"(?:\"(?:[^\"\\]|\\.)*\"|\([^\"()<>@,;:\\]*\)|[^\"()<>@,;:\\])*"
+    rf"<[ \t]*{_ADDRESS}[ \t]*>|{_ADDRESS})[ \t]*",
+    re.IGNORECASE | re.ASCII,
+)
 _HEIF = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
 
 
@@ -78,50 +89,164 @@ def clean_caption(subject: str) -> str | None:
     return (" ".join(words) + " …") if words else text[: CAPTION_MAX - 1] + "…"
 
 
+def raw_headers(msg: EmailMessage, name: str) -> list[str]:
+    """The values of a header as they arrived, unfolded. Not msg.get_all():
+    that decodes encoded words, so text the sender chose could turn into
+    syntax, and it raises on some malformed values."""
+    return [
+        re.sub(r"\r?\n|\r", "", str(value))
+        for key, value in msg.raw_items()
+        if key.strip().lower() == name.lower()
+    ]
+
+
 def sender_address(msg: EmailMessage) -> str | None:
-    """The one address in From, lowercased; None if there are several or
-    none."""
-    found = [a for _, a in getaddresses(msg.get_all("From", [])) if "@" in a]
-    return found[0].lower() if len(found) == 1 else None
+    """The one address in From, lowercased; None if there is not exactly one
+    From header of the plain form (_FROM). Strict, because the provider must
+    have read the same address for its verdict to be about this sender."""
+    if any(isinstance(d, MisplacedEnvelopeHeaderDefect) for d in msg.defects):
+        return None  # a "From :" line, which Python drops and others may read
+    values = raw_headers(msg, "From")
+    match = _FROM.fullmatch(values[0]) if len(values) == 1 else None
+    return (match[1] or match[2]).lower() if match else None
 
 
-def _results(value: str) -> tuple[str, list[tuple[str, str, dict[str, str]]]]:
+def _comment_end(text: str, start: int) -> int | None:
+    """The index after the comment opening at `start`. None if it does not
+    end, or if quotes in it hold a bracket or semicolon: quotes mean nothing
+    in a comment, so whether the sender or the server wrote those is unclear."""
+    depth, quoted, i = 0, False, start
+    while i < len(text):
+        char = text[i]
+        if char == "\\":
+            i += 1
+        elif char == '"':
+            quoted = not quoted
+        elif quoted and char in "();":
+            return None
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def _split(text: str) -> list[list[tuple[str | None, str]]] | None:
+    """A structured header value as its semicolon-separated parts, each a
+    list of words: (name, value) for name=value, else (None, word). Quoted
+    strings stay whole and comments are dropped. None if malformed."""
+    parts: list[list[tuple[str | None, str]]] = [[]]
+    name: str | None = None
+    word = ""
+    started = quoted = False
+
+    def finish() -> None:
+        nonlocal name, word, started, quoted
+        if started:
+            parts[-1].append((name, word))
+        name, word, started, quoted = None, "", False, False
+
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == '"':
+            started = quoted = True
+            i += 1
+            while i < len(text) and text[i] != '"':
+                if text[i] == "\\":
+                    i += 1
+                word += text[i : i + 1]
+                i += 1
+            if i >= len(text):
+                return None
+        elif char == "(":
+            finish()
+            end = _comment_end(text, i)
+            if end is None:
+                return None
+            i = end
+            continue
+        elif char == ")":
+            return None
+        elif char in " \t":
+            finish()
+        elif char == ";":
+            finish()
+            parts.append([])
+        elif char == "=" and name is None and word and not quoted:
+            name, word = word, ""
+        else:
+            started = True
+            word += char
+        i += 1
+    finish()
+    return parts
+
+
+def _results(value: str) -> tuple[str, list[tuple[str, str, dict[str, str]]]] | None:
     """An Authentication-Results value as (authserv-id, [(method, result,
-    properties)]), comments removed, all lowercase (RFC 8601)."""
-    text = _COMMENT.sub(" ", str(value)).lower()
-    head, *parts = text.split(";")
-    tokens = head.split()
+    properties)]), all lowercase (RFC 8601). The id is "" if the value starts
+    with a result instead. None if malformed."""
+    parts = _split(value.lower())
+    if parts is None:
+        return None
+    server = ""
+    if parts[0] and parts[0][0][0] is None:
+        server = parts.pop(0)[0][1]
     results = []
-    for part in parts:
-        words = part.split()
-        if not words or "=" not in words[0]:
+    for words in parts:
+        if not words or words[0][0] is None:
             continue
-        method, _, result = words[0].partition("=")
-        props = dict(w.partition("=")[::2] for w in words[1:] if "=" in w)
-        results.append((method, result, props))
-    return (tokens[0] if tokens else ""), results
+        method, result = words[0]
+        props = {name: text for name, text in words[1:] if name is not None}
+        results.append((method.partition("/")[0], result, props))
+    return server, results
 
 
-def authenticated(msg: EmailMessage, sender: str, trusted: str) -> bool:
+def newest_server(msg: EmailMessage) -> str:
+    """The authserv-id of the topmost Authentication-Results header, or ""."""
+    values = raw_headers(msg, AUTH_RESULTS)
+    parsed = _results(values[0]) if values else None
+    return parsed[0] if parsed else ""
+
+
+def authenticated(
+    msg: EmailMessage, sender: str, trusted: str, *, trust_mailbox: bool = False
+) -> bool:
     """Whether the trusted server passed DMARC for the sender's domain, or
-    DKIM signed by that domain. Only headers that server wrote count, the
-    newest (topmost) of them (PLAN.md 20.2)."""
+    DKIM signed by that domain. Only headers that server wrote can pass, the
+    newest (topmost) of them (PLAN.md 20.2). A DMARC fail counts whoever
+    wrote it: a forger gains nothing by adding one. With `trust_mailbox`, an
+    email the trusted server wrote no verdict for is accepted."""
     domain = sender.rpartition("@")[2]
-    for value in msg.get_all("Authentication-Results", []):
-        server, results = _results(value)
-        if server != trusted.lower():
+    verdict: list[tuple[str, str, dict[str, str]]] | None = None
+    for value in raw_headers(msg, AUTH_RESULTS):
+        parsed = _results(value)
+        if parsed is None:
+            return False  # it could be the trusted server's own
+        server, results = parsed
+        if any(m == "dmarc" and result == "fail" for m, result, _ in results):
+            return False
+        if verdict is None and server and server == trusted.lower():
+            verdict = results
+    if verdict is None:
+        return trust_mailbox
+    for method, result, props in verdict:
+        if result != "pass":
             continue
-        for method, result, props in results:
-            if result != "pass":
-                continue
-            if method == "dmarc" and props.get("header.from", domain) == domain:
-                return True
-            if method == "dkim" and domain in (
-                props.get("header.d"),
-                props.get("header.i", "").rpartition("@")[2],
-            ):
-                return True
-        return False
+        # The domain must be named: without it, the provider may have read
+        # another From address than we did.
+        if method == "dmarc":
+            named = [props.get("header.from", "")]
+        elif method == "dkim":
+            named = [props.get("header.d", ""), props.get("header.i", "")]
+        else:
+            continue
+        if domain in (n.rpartition("@")[2] for n in named):
+            return True
     return False
 
 
@@ -150,16 +275,26 @@ class Picture:
     refused: str | None = None
 
 
+def _parts(msg: EmailMessage) -> Iterator[EmailMessage]:
+    """The parts of an email, without going into emails attached to it."""
+    if msg.get_content_maintype() == "message" or not msg.is_multipart():
+        yield msg
+        return
+    for part in msg.iter_parts():
+        yield from _parts(part)
+
+
 def pictures(msg: EmailMessage) -> list[Picture]:
     """Every attachment, in order, with the reason it is refused if it is.
     Inline parts (signature logos, tracking pixels) are not attachments and
-    are left out (PLAN.md 20.9, 2)."""
+    are left out (PLAN.md 20.9, 2). An attached email is refused whole: the
+    pictures in it are someone else's, and nobody checked that sender."""
     found: list[Picture] = []
     accepted = 0
-    for part in msg.walk():
-        if part.is_multipart() or part.get_content_disposition() != "attachment":
+    for part in _parts(msg):
+        if part.get_content_disposition() != "attachment":
             continue
-        data = part.get_payload(decode=True) or b""
+        data = b"" if part.is_multipart() else part.get_payload(decode=True) or b""
         kind = picture_type(data)
         pic = Picture(len(found), part.get_filename(), data, kind)
         if kind is None:
@@ -233,6 +368,36 @@ class EmailCheck:
         return self.result
 
     async def _email(self, uid: int) -> bool:
+        """Handle one email. True stops the check. An unexpected error skips
+        this email only, so it cannot hold up the others; it is tried again
+        at later checks, then given up on."""
+        key = f"error:{self.box.uidvalidity}:{uid}"
+        failed = self.store.data["emails"].get(key)
+        if failed and failed["done"]:
+            return False
+        try:
+            return await self._handle(uid)
+        except MailboxError:
+            raise
+        except Exception as err:
+            record = self.store.email(key, dt_util.utcnow())
+            tries = record["tries"].get("email", 0) + 1
+            record["tries"]["email"] = tries
+            _LOGGER.warning(
+                "Email %s in %s could not be handled (%s of %s tries): %r",
+                uid,
+                self.title,
+                tries,
+                MAX_TRIES,
+                err,
+            )
+            if tries >= MAX_TRIES:
+                record["done"] = True
+                self._fire(None, "", [], [{"filename": None, "reason": "unreadable"}])
+            await self.store.async_save()
+            return False
+
+    async def _handle(self, uid: int) -> bool:
         """Handle one email. True stops the check (frame or app not ready,
         or the daily cap reached)."""
         head: Header = await self._run(self.box.header, uid)
@@ -299,8 +464,11 @@ class EmailCheck:
             return "bad_sender"
         if sender not in {s.lower() for s in self.data[CONF_SENDERS]}:
             return "not_allowed"
-        if not self.data[CONF_TRUST_MAILBOX] and not authenticated(
-            msg, sender, self.data[CONF_TRUSTED_SERVER]
+        if not authenticated(
+            msg,
+            sender,
+            self.data[CONF_TRUSTED_SERVER],
+            trust_mailbox=self.data[CONF_TRUST_MAILBOX],
         ):
             return "not_authenticated"
         if size > MAX_MESSAGE_BYTES:

@@ -641,3 +641,78 @@ async def test_status_still_needs_the_token(make_client) -> None:
     client = await make_client()
     resp = await client.get("/api/status")
     assert resp.status == 401
+
+
+# photos_changed in /api/status (PLAN.md 21)
+
+
+@pytest.mark.parametrize(
+    ("path", "command", "fixture"),
+    [
+        ("/api/delete", "delete", "delete_ok"),
+        ("/api/hide", "hide", "hide_ok"),
+        ("/api/show", "show", "show_ok"),
+    ],
+)
+async def test_page_changes_set_photos_changed(
+    make_client, fake: Fake, path: str, command: str, fixture: str
+) -> None:
+    fake.write_config()
+    fake.script(**{command: response(fixture)})
+    client = await make_client(ingress=True)
+    before = await (await client.get("/api/status")).json()
+    assert before["photos_changed"] is None
+    start = datetime.now(UTC)
+    resp = await client.post(path, json={"ids": [HA_ID]})
+    assert resp.status == 200
+    after = await (await client.get("/api/status")).json()
+    changed = datetime.fromisoformat(after["photos_changed"])
+    assert changed.tzinfo is not None
+    assert start <= changed <= datetime.now(UTC)
+
+
+async def test_failed_page_change_sets_photos_changed(make_client, fake: Fake) -> None:
+    fake.write_config()
+    fake.script(hide=response("hide_missing_permission"))
+    client = await make_client(ingress=True)
+    resp = await client.post("/api/hide", json={"ids": [HA_ID]})
+    assert resp.status == 403
+    status = await (await client.get("/api/status")).json()
+    assert status["photos_changed"] is not None
+
+
+async def test_each_page_change_gives_a_new_value(make_client, fake: Fake) -> None:
+    fake.write_config()
+    fake.script(hide=response("hide_ok"))
+    client = await make_client(ingress=True)
+    values = []
+    for _ in range(2):
+        await client.post("/api/hide", json={"ids": [HA_ID]})
+        values.append(
+            (await (await client.get("/api/status")).json())["photos_changed"]
+        )
+    assert values[0] != values[1]
+
+
+async def test_integration_changes_leave_photos_changed(
+    make_client, fake: Fake
+) -> None:
+    fake.write_config()
+    fake.script(delete=response("delete_ok"), hide=response("hide_ok"))
+    client = await make_client()
+    for path in ("/api/delete", "/api/hide"):
+        resp = await client.post(path, json={"ids": [HA_ID]}, headers=AUTH)
+        assert resp.status == 200
+    status = await (await client.get("/api/status", headers=AUTH)).json()
+    assert status["photos_changed"] is None
+
+
+async def test_rejected_page_request_leaves_photos_changed(
+    make_client, fake: Fake
+) -> None:
+    fake.write_config()
+    client = await make_client(ingress=True)
+    resp = await client.post("/api/hide", json={"ids": []})
+    assert resp.status == 400
+    status = await (await client.get("/api/status")).json()
+    assert status["photos_changed"] is None

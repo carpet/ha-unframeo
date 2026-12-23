@@ -1042,3 +1042,101 @@ def test_translations_match_strings() -> None:
     assert (COMPONENT / "strings.json").read_text() == (
         COMPONENT / "translations" / "en.json"
     ).read_text()
+
+
+# Changes made on the app's own page (PLAN.md 21)
+
+CHANGED_AT = "2026-12-23T15:50:00.000000+00:00"
+
+
+async def _status_poll(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    photos_changed: Any,
+) -> None:
+    """One status poll, past the photo count's 10 s debounce."""
+    app.status = {**app.status, "photos_changed": photos_changed}
+    if photos_changed is ...:
+        del app.status["photos_changed"]
+    freezer.tick(timedelta(seconds=11))
+    await entry.runtime_data.status.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_a_change_on_the_page_lists_the_photos_again(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await _setup(hass, entry)
+    await _status_poll(hass, app, entry, freezer, None)
+    assert hass.states.get(COUNT).state == "3"
+    app.photos = [photo(PHOTO_ID)]
+    await _status_poll(hass, app, entry, freezer, CHANGED_AT)
+    assert hass.states.get(COUNT).state == "1"
+
+
+async def test_the_same_page_change_does_not_list_again(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await _setup(hass, entry)
+    await _status_poll(hass, app, entry, freezer, None)
+    await _status_poll(hass, app, entry, freezer, CHANGED_AT)
+    calls = len(app.photos_calls)
+    await _status_poll(hass, app, entry, freezer, CHANGED_AT)
+    assert len(app.photos_calls) == calls
+    await _status_poll(hass, app, entry, freezer, "2026-12-23T15:51:00.000000+00:00")
+    assert len(app.photos_calls) == calls + 1
+
+
+async def test_the_first_page_change_seen_is_only_recorded(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Setup lists the photos anyway, so a change made before it is not news."""
+    app.status = {**app.status, "photos_changed": CHANGED_AT}
+    await _setup(hass, entry)
+    calls = len(app.photos_calls)
+    await _status_poll(hass, app, entry, freezer, CHANGED_AT)
+    assert len(app.photos_calls) == calls
+
+
+@pytest.mark.parametrize("value", [None, ...], ids=["null", "absent"])
+async def test_no_page_change_does_not_list(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    value: Any,
+) -> None:
+    """Null (nothing changed since the app started) and an older app without
+    the field never count as a change, even after a value was seen."""
+    await _setup(hass, entry)
+    await _status_poll(hass, app, entry, freezer, CHANGED_AT)
+    calls = len(app.photos_calls)
+    await _status_poll(hass, app, entry, freezer, value)
+    await _status_poll(hass, app, entry, freezer, value)
+    assert len(app.photos_calls) == calls
+
+
+async def test_a_page_change_after_the_app_restarts_lists_again(
+    hass: HomeAssistant,
+    app: FakeApp,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    await _setup(hass, entry)
+    await _status_poll(hass, app, entry, freezer, None)
+    await _status_poll(hass, app, entry, freezer, CHANGED_AT)
+    await _status_poll(hass, app, entry, freezer, None)  # app restarted
+    app.photos = [photo(PHOTO_ID)]
+    await _status_poll(hass, app, entry, freezer, "2026-12-23T16:10:00.000000+00:00")
+    assert hass.states.get(COUNT).state == "1"

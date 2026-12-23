@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0b1 (beta)
+
+- Includes 0.3.3: the photo count sensor updates within about a minute of
+  deleting, hiding or showing photos in the app's photo table. Needs app
+  0.3.3 or later.
+
 ## 0.4.0b0 (beta)
 
 - Pictures by email: add a mailbox to the integration, and pictures emailed
@@ -8,6 +14,12 @@
 - `unframeo.delete_sent` has a `source` field. By default it deletes only
   photos sent by actions and automations, never those that came by email.
 - The app itself is unchanged.
+
+## 0.3.3
+
+- The photo count sensor now updates within about a minute of deleting,
+  hiding or showing photos in the app's photo table. Before, it could stay
+  wrong for up to 6 hours. Both the app and the integration need 0.3.3.
 
 ## 0.3.2
 

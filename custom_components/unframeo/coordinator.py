@@ -206,8 +206,8 @@ class InfoCoordinator(DataUpdateCoordinator[dict[str, FrameState]]):
 
 class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
     """How many photos each frame holds, every 6 hours and shortly after each
-    change Home Assistant makes. None for a frame that could not be listed,
-    asked again at each info poll that reaches it."""
+    change Home Assistant or the app's page makes. None for a frame that could
+    not be listed, asked again at each info poll that reaches it."""
 
     config_entry: UnframeoConfigEntry
 
@@ -230,6 +230,8 @@ class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
         )
         self.api = api
         self.status = status
+        # Setup lists the photos anyway, so a change made before it is not news.
+        self.page_changed = (status.data or {}).get("photos_changed")
 
     async def _async_update_data(self) -> dict[str, PhotoCount | None]:
         if not self.status.last_update_success:
@@ -285,6 +287,15 @@ class PhotosCoordinator(DataUpdateCoordinator[dict[str, PhotoCount | None]]):
             count is None and (frames or {}).get(name, FrameState()).reachable
             for name, count in self.data.items()
         )
+
+    def changed_on_page(self) -> bool:
+        """The app's own page deleted, hid or showed photos since this was
+        last asked: the app's photos_changed time is new. None (an app that
+        has not changed anything since it started, or one too old to say) is
+        never a change."""
+        value = (self.status.data or {}).get("photos_changed")
+        previous, self.page_changed = self.page_changed, value
+        return value is not None and value != previous
 
     @callback
     def async_schedule_refresh(self) -> None:

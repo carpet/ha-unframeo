@@ -271,7 +271,7 @@ def _target(
     if device is None:
         raise ServiceValidationError(f"No frame device with id {device_id}")
     for entry in entries:
-        if entry.entry_id not in device.config_entries:
+        if device.config_entry_id != entry.entry_id:
             continue
         for domain, peer_id in device.identifiers:
             if domain != DOMAIN:

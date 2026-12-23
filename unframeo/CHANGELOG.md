@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4
+
+- Actions that name a frame no longer log Home Assistant 2026.12's warning
+  about `DeviceEntry.config_entries`, which stops working in 2027.10.
+- The app itself is unchanged.
+
 ## 0.3.3
 
 - The photo count sensor now updates within about a minute of deleting,

@@ -1140,3 +1140,35 @@ async def test_a_page_change_after_the_app_restarts_lists_again(
     app.photos = [photo(PHOTO_ID)]
     await _status_poll(hass, app, entry, freezer, "2026-12-23T16:10:00.000000+00:00")
     assert hass.states.get(COUNT).state == "1"
+
+
+async def test_frame_lookups_do_not_read_config_entries(
+    hass: HomeAssistant, app: FakeApp, entry: MockConfigEntry
+) -> None:
+    """DeviceEntry.config_entries is deprecated in Home Assistant 2026.12 and
+    stops working in 2027.10.0 (PLAN.md 22)."""
+    await _setup(hass, entry)
+    device_id = _device_id(hass)
+
+    def deprecated(_self: Any) -> set[str]:
+        raise AssertionError("DeviceEntry.config_entries is deprecated")
+
+    with patch.object(dr.DeviceEntry, "config_entries", property(deprecated)):
+        sent = await _send_to(hass, device_id)
+        listed = await _call(
+            hass, "list_photos", {"frame": device_id}, return_response=True
+        )
+    assert sent["frame"] == listed["frame"] == device_id
+
+
+async def _send_to(hass: HomeAssistant, device_id: str) -> dict:
+    with patch(
+        "custom_components.unframeo.services.camera.async_get_image",
+        return_value=Image(content_type="image/jpeg", content=JPEG),
+    ):
+        return await _call(
+            hass,
+            "send",
+            {"camera_entity_id": "camera.garden", "frame": device_id},
+            return_response=True,
+        )

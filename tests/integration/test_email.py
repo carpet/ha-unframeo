@@ -6,6 +6,7 @@ records each send.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import AsyncGenerator
 from datetime import timedelta
 from email import message_from_bytes, policy
@@ -13,6 +14,7 @@ from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 import json
 import logging
+import re
 from typing import Any
 from unittest.mock import patch
 
@@ -26,6 +28,10 @@ from conftest import (
     photo,
     status_body,
 )
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+import dkim
+import dns.resolver
 from fake_imap import PASSWORD, USERNAME, FakeImap
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigSubentryDataWithId
@@ -44,42 +50,76 @@ from custom_components.unframeo.const import CONF_TOKEN, CONF_URL, DOMAIN
 from custom_components.unframeo.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from custom_components.unframeo.dkim_check import (
+    DnsUnavailable,
+    lookup as real_lookup,
+    signed_by,
+)
 from custom_components.unframeo.email_check import clean_caption
+from custom_components.unframeo.mailbox import Header
 
 SUBENTRY_ID = "01JMAILBOX0000000000000001"
 SENDER = "sam@example.org"
-TRUSTED = "mx.example.net"
 LAST_EMAIL = "sensor.frame_example_com_last_email"
 MAILBOX_REACHABLE = "binary_sensor.frame_example_com_mailbox_reachable"
 EVENT = "unframeo_email"
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(2000)
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(2000)
-PASS = (
-    f"{TRUSTED}; dkim=pass header.i=@example.org header.s=s1; "
-    "spf=pass smtp.mailfrom=example.org; dmarc=pass (p=NONE) header.from=example.org"
+_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+KEY = _KEY.private_bytes(
+    serialization.Encoding.PEM,
+    serialization.PrivateFormat.TraditionalOpenSSL,
+    serialization.NoEncryption(),
 )
+PUBLIC = b"v=DKIM1; k=rsa; p=" + base64.b64encode(
+    _KEY.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+)
+# As Gmail signs: listed twice, so a second one breaks the signature.
+SIGNED = [
+    name
+    for name in (b"from", b"to", b"subject", b"date", b"message-id", b"content-type")
+    for _ in range(2)
+] + [b"cc", b"mime-version"]
+# Each header once, as others may sign: one more on top goes unnoticed.
+SIGNED_ONCE = [b"from", b"to", b"subject", b"date", b"message-id", b"content-type"]
+
+
+def signed(
+    raw: bytes, headers: list[bytes] = SIGNED, *, domain: str = "example.org", **kw: Any
+) -> bytes:
+    return (
+        dkim.sign(raw, b"s1", domain.encode(), KEY, include_headers=headers, **kw) + raw
+    )
+
+
+def lookup(name: bytes, timeout: float = 5) -> bytes | None:
+    """The DNS every test sees: one key, for every domain with selector s1."""
+    return PUBLIC if name.startswith(b"s1._domainkey.") else None
 
 
 def email(
     *,
-    sender: str | list[str] | None = f"Sam <{SENDER}>",
+    sender: str | None = f"Sam <{SENDER}>",
+    raw_sender: bytes | None = None,
+    to: str | None = USERNAME,
+    cc: str | None = None,
     subject: str = "Christmas",
     pictures: list[tuple[str, bytes]] | None = None,
-    auth: list[str] | None = None,
+    sign: bool = True,
     inline: list[tuple[str, bytes]] | None = None,
     others: list[tuple[str, str, str, bytes]] | None = None,
 ) -> bytes:
-    """An email as a provider would store it. `auth` holds the
-    Authentication-Results values, topmost first (default: one passing
-    header from the trusted server)."""
+    """An email as a provider would store it, signed by the sender's domain
+    unless `sign` is False. `raw_sender` is the exact From value."""
     msg = EmailMessage()
-    for value in [PASS] if auth is None else auth:
-        msg["Authentication-Results"] = value
-    if isinstance(sender, list):
-        msg["From"] = ", ".join(sender)
-    elif sender is not None:
-        msg["From"] = sender
-    msg["To"] = USERNAME
+    if sender is not None:
+        msg["From"] = "RAW" if raw_sender is not None else sender
+    if to is not None:
+        msg["To"] = to
+    if cc is not None:
+        msg["Cc"] = cc
     msg["Subject"] = subject
     msg["Message-ID"] = make_msgid(domain="example.org")
     msg["Date"] = format_datetime(dt_util.utcnow())
@@ -92,7 +132,10 @@ def email(
         msg.add_attachment(data, maintype="image", subtype="jpeg", filename=name)
     for name, maintype, subtype, data in others or []:
         msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
-    return msg.as_bytes(policy=policy.SMTP)
+    raw = msg.as_bytes(policy=policy.SMTP)
+    if raw_sender is not None:
+        raw = raw.replace(b"From: RAW", b"From: " + raw_sender)
+    return signed(raw) if sign else raw
 
 
 def mailbox_data(imap: FakeImap, **overrides: Any) -> dict[str, Any]:
@@ -103,8 +146,7 @@ def mailbox_data(imap: FakeImap, **overrides: Any) -> dict[str, Any]:
         "password": PASSWORD,
         "folder": "INBOX",
         "allowed_senders": [SENDER],
-        "trusted_server": TRUSTED,
-        "trust_mailbox": False,
+        "frame_addresses": [USERNAME],
         "caption_from_subject": True,
         "move_to": "",
         "check_interval": 5,
@@ -130,9 +172,12 @@ def subentry(
 async def imap(socket_enabled: None) -> AsyncGenerator[FakeImap]:
     fake = FakeImap()
     await fake.start()
-    with patch(
-        "custom_components.unframeo.mailbox.ssl_context",
-        return_value=fake.client_context,
+    with (
+        patch(
+            "custom_components.unframeo.mailbox.ssl_context",
+            return_value=fake.client_context,
+        ),
+        patch("custom_components.unframeo.dkim_check.lookup", lookup),
     ):
         yield fake
     await fake.stop()
@@ -233,87 +278,6 @@ async def test_no_caption_when_the_option_is_off(
 
 
 # 2, 19. Who may send
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "reason"),
-    [
-        ({"sender": "Eve <eve@example.com>"}, "not_allowed"),
-        (
-            {"auth": [f"{TRUSTED}; dkim=fail header.i=@example.org; dmarc=fail"]},
-            "not_authenticated",
-        ),
-        ({"auth": []}, "not_authenticated"),
-        # A pass written by someone else, on top or below, does not count.
-        (
-            {"auth": [PASS.replace(TRUSTED, "evil.example"), f"{TRUSTED}; dmarc=fail"]},
-            "not_authenticated",
-        ),
-        (
-            {"auth": [f"{TRUSTED}; dmarc=fail", PASS.replace(TRUSTED, "evil.example")]},
-            "not_authenticated",
-        ),
-        ({"auth": [PASS.replace(TRUSTED, "evil.example")]}, "not_authenticated"),
-        (
-            {"auth": [f"{TRUSTED}; spf=pass smtp.mailfrom=example.org"]},
-            "not_authenticated",
-        ),
-        # DKIM for another domain is not DKIM for the sender.
-        (
-            {"auth": [f"{TRUSTED}; dkim=pass header.d=other.example; dmarc=none"]},
-            "not_authenticated",
-        ),
-        ({"sender": [f"<{SENDER}>", "<eve@example.com>"]}, "bad_sender"),
-        ({"sender": None}, "bad_sender"),
-    ],
-)
-async def test_refused_senders(
-    hass: HomeAssistant,
-    app: FakeApp,
-    imap: FakeImap,
-    caplog: pytest.LogCaptureFixture,
-    kwargs: dict[str, Any],
-    reason: str,
-) -> None:
-    uid = imap.add(email(**kwargs))
-    events = async_capture_events(hass, EVENT)
-    with caplog.at_level(logging.WARNING):
-        entry = await _setup(hass, app, imap)
-        await _check(hass, entry)
-    assert app.uploads == []
-    assert not imap.seen(uid)
-    assert len(events) == 1
-    assert events[0].data["sent"] == []
-    assert events[0].data["refused"] == [{"filename": None, "reason": reason}]
-    logged = [r for r in caplog.records if r.name.startswith("custom_components")]
-    assert len([r for r in logged if reason in r.getMessage()]) == 1
-
-
-@pytest.mark.parametrize(
-    "auth",
-    [
-        [f"{TRUSTED}; dkim=pass header.d=example.org; dmarc=none"],
-        [f"{TRUSTED}; dkim=pass header.i=@example.org"],
-        [f"{TRUSTED.upper()}; dmarc=pass header.from=EXAMPLE.ORG"],
-    ],
-)
-async def test_accepted_authentication(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap, auth: list[str]
-) -> None:
-    imap.add(email(sender=f"Sam <{SENDER.upper()}>", auth=auth))
-    await _setup(hass, app, imap)
-    assert len(app.uploads) == 1
-
-
-# 3. The mailbox's own filtering
-
-
-async def test_trusting_the_mailbox_needs_no_header(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> None:
-    imap.add(email(auth=[]))
-    await _setup(hass, app, imap, trust_mailbox=True, trusted_server="")
-    assert len(app.uploads) == 1
 
 
 # 4, 13. What is sent
@@ -598,9 +562,8 @@ async def test_diagnostics_hold_no_mailbox_secrets(
         assert secret not in text
     assert diag["mailboxes"] == [
         {
-            "trusted_server": TRUSTED,
-            "trust_mailbox": False,
             "allowed_senders": 1,
+            "frame_addresses": 1,
             "reachable": True,
         }
     ]
@@ -671,49 +634,6 @@ def _connection(imap: FakeImap, **overrides: Any) -> dict[str, Any]:
     }
 
 
-async def test_adding_a_mailbox_fills_in_the_trusted_server(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> None:
-    imap.add(email(auth=["mx.provider.example; dmarc=pass header.from=example.org"]))
-    entry = make_entry(app)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    result = await _add_flow(hass, entry)
-    assert result["step_id"] == "user"
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], _connection(imap)
-    )
-    assert result["step_id"] == "senders"
-    schema = result["data_schema"].schema
-    default = next(k for k in schema if k == "trusted_server").default()
-    assert default == "mx.provider.example"
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {"trusted_server": "mx.provider.example", "trust_mailbox": False},
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    (added,) = entry.subentries.values()
-    assert added.data["trusted_server"] == "mx.provider.example"
-    assert added.data["password"] == PASSWORD
-    assert added.title == USERNAME
-
-
-async def test_adding_a_mailbox_to_an_empty_folder(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> None:
-    entry = make_entry(app)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    result = await _add_flow(hass, entry)
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], _connection(imap)
-    )
-    schema = result["data_schema"].schema
-    assert next(k for k in schema if k == "trusted_server").default() == ""
-
-
 @pytest.mark.parametrize(
     ("overrides", "error_key"),
     [
@@ -721,6 +641,8 @@ async def test_adding_a_mailbox_to_an_empty_folder(
         ({"folder": "Nope"}, "bad_folder"),
         ({"port": 1}, "cannot_connect"),
         ({"allowed_senders": ["not an address"]}, "bad_senders"),
+        ({"frame_addresses": ["not an address"]}, "bad_addresses"),
+        ({"username": "sam", "frame_addresses": []}, "address_required"),
     ],
 )
 async def test_adding_a_mailbox_errors(
@@ -834,72 +756,6 @@ async def test_two_mailboxes_on_two_frames(
 # Security review (2026-12-23): forged and malformed emails
 
 
-def _from(value: bytes, **kwargs: Any) -> bytes:
-    """An email whose From header is exactly `value`."""
-    old = f"From: Sam <{SENDER}>".encode()
-    raw = email(**kwargs)
-    assert old in raw
-    return raw.replace(old, b"From: " + value)
-
-
-@pytest.mark.parametrize(
-    "auth",
-    [
-        # Text the sender chose (the envelope sender, a DKIM identity), copied
-        # by the provider into a quoted string, a comment or an encoded word.
-        'spf=pass smtp.mailfrom="x; dmarc=pass header.from=example.org "@evil.example',
-        'spf=pass smtp.mailfrom="x\\"; dkim=pass header.d=example.org "@evil.example',
-        'spf=pass (of "x);dkim=pass header.d=example.org;("@evil.example is ok)',
-        "spf=pass (a (b); dkim=pass header.d=example.org )",
-        "spf=pass (a \\); dkim=pass header.d=example.org )",
-        'dkim=pass header.d=evil.example header.i="a@example.org b"@evil.example',
-        "spf=pass smtp.mailfrom==?utf-8?q?x=3B_dkim=3Dpass_header.d=3Dexample.org_?="
-        "@evil.example",
-        # Unfinished quotes and comments.
-        'dkim=pass header.d=example.org; spf=pass smtp.mailfrom="x',
-        "dkim=pass header.d=example.org; spf=pass (x",
-        # A pass that names no domain, and passes contradicted by a fail.
-        "dmarc=pass",
-        "dkim=pass header.d=evil.example; dmarc=pass",
-        "dkim=pass header.d=example.org; dmarc=fail header.from=example.org",
-    ],
-)
-async def test_a_forged_pass_is_not_believed(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap, auth: str
-) -> None:
-    # dmarc=none, not fail: the parsing alone must hold.
-    # Raw bytes: EmailMessage would decode an encoded word when writing it.
-    value = f"{TRUSTED}; {auth}; dmarc=none"
-    imap.add(f"Authentication-Results: {value}\r\n".encode() + email(auth=[]))
-    events = async_capture_events(hass, EVENT)
-    await _setup(hass, app, imap)
-    assert app.uploads == []
-    assert events[0].data["refused"] == [
-        {"filename": None, "reason": "not_authenticated"}
-    ]
-
-
-@pytest.mark.parametrize(
-    "auth",
-    [
-        'dkim=pass (2048-bit key; "sam" key) header.i="sam x"@example.org',
-        "spf=pass (a (nested; one) b) smtp.mailfrom=example.org;\r\n"
-        " dmarc=pass (p=NONE) header.from=example.org",
-        "dkim/1=pass header.d=example.org",
-        # Another signature failing does not undo the sender's own.
-        "dkim=fail header.d=list.example; dkim=pass header.d=example.org",
-    ],
-)
-async def test_valid_verdicts_with_quotes_and_comments_are_accepted(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap, auth: str
-) -> None:
-    imap.add(
-        b"Authentication-Results: " + f"{TRUSTED}; {auth}\r\n".encode() + email(auth=[])
-    )
-    await _setup(hass, app, imap)
-    assert len(app.uploads) == 1
-
-
 @pytest.mark.parametrize(
     "value",
     [
@@ -910,7 +766,6 @@ async def test_valid_verdicts_with_quotes_and_comments_are_accepted(
         b"eve, sam@example.org",
         b"eve\r\nFrom: sam@example.org",
         b"sam@example.org\r\nFrom: eve",
-        b"sam@example.org\r\nFrom : eve@example.org",
         b"friends: sam@example.org;",
         b'"sam@example.org <eve@example.org>',
         b"",
@@ -919,7 +774,7 @@ async def test_valid_verdicts_with_quotes_and_comments_are_accepted(
 async def test_a_malformed_from_is_refused(
     hass: HomeAssistant, app: FakeApp, imap: FakeImap, value: bytes
 ) -> None:
-    imap.add(_from(value))
+    imap.add(email(raw_sender=value, sign=False))
     events = async_capture_events(hass, EVENT)
     await _setup(hass, app, imap)
     assert app.uploads == []
@@ -940,50 +795,23 @@ async def test_a_malformed_from_is_refused(
 async def test_ordinary_from_forms_are_accepted(
     hass: HomeAssistant, app: FakeApp, imap: FakeImap, value: bytes
 ) -> None:
-    imap.add(_from(value))
+    imap.add(email(raw_sender=value))
     await _setup(hass, app, imap)
     assert len(app.uploads) == 1
-
-
-@pytest.mark.parametrize(
-    ("trusted", "auth", "sent"),
-    [
-        # The named server's verdict is used when it wrote one.
-        (TRUSTED, [f"{TRUSTED}; dmarc=fail header.from=example.org"], 0),
-        (TRUSTED, [f"{TRUSTED}; spf=pass smtp.mailfrom=example.org"], 0),
-        (TRUSTED, [PASS], 1),
-        (TRUSTED, [], 1),
-        (TRUSTED, ["other.example; dmarc=none"], 1),
-        # A DMARC fail counts whoever wrote it.
-        ("", ["other.example; dmarc=fail header.from=example.org"], 0),
-        ("", ["spf=fail smtp.mailfrom=evil.example; dmarc=fail"], 0),
-        ("", ["dmarc=fail header.from=example.org"], 0),
-        ("", ["other.example; dmarc=none"], 1),
-    ],
-)
-async def test_trusting_the_mailbox_still_heeds_a_verdict(
-    hass: HomeAssistant,
-    app: FakeApp,
-    imap: FakeImap,
-    trusted: str,
-    auth: list[str],
-    sent: int,
-) -> None:
-    imap.add(email(auth=auth))
-    await _setup(hass, app, imap, trust_mailbox=True, trusted_server=trusted)
-    assert len(app.uploads) == sent
 
 
 async def test_pictures_in_an_attached_email_are_not_sent(
     hass: HomeAssistant, app: FakeApp, imap: FakeImap
 ) -> None:
-    outer = message_from_bytes(email(pictures=[("mine.jpg", JPEG)]), policy=policy.SMTP)
+    outer = message_from_bytes(
+        email(pictures=[("mine.jpg", JPEG)], sign=False), policy=policy.SMTP
+    )
     inner = message_from_bytes(
         email(sender="Eve <eve@evil.example>", pictures=[("eve.jpg", JPEG)]),
         policy=policy.SMTP,
     )
     outer.add_attachment(inner, filename="fwd.eml")
-    imap.add(outer.as_bytes())
+    imap.add(signed(outer.as_bytes()))
     events = async_capture_events(hass, EVENT)
     await _setup(hass, app, imap)
     assert [u.filename for u in app.uploads] == ["mine.jpg"]
@@ -995,7 +823,7 @@ async def test_pictures_in_an_attached_email_are_not_sent(
 async def test_a_line_break_in_from_does_not_block_later_emails(
     hass: HomeAssistant, app: FakeApp, imap: FakeImap
 ) -> None:
-    imap.add(_from(b"=?utf-8?q?x=0A?= <eve@evil.example>"))
+    imap.add(email(raw_sender=b"=?utf-8?q?x=0A?= <eve@evil.example>"))
     good = imap.add(email())
     events = async_capture_events(hass, EVENT)
     await _setup(hass, app, imap)
@@ -1033,72 +861,6 @@ async def test_an_email_that_cannot_be_handled_is_given_up_on(
     assert len([r for r in caplog.records if "boom" in r.getMessage()]) == 4
 
 
-async def _senders_step(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> dict[str, Any]:
-    entry = make_entry(app)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, "mailbox"), context={"source": "user"}
-    )
-    data = mailbox_data(imap)
-    del data["trusted_server"], data["trust_mailbox"]
-    return await hass.config_entries.subentries.async_configure(result["flow_id"], data)
-
-
-async def test_adding_a_mailbox_shows_where_the_name_came_from(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> None:
-    imap.add(email(subject="[win](https://evil.example) <b>"))
-    result = await _senders_step(hass, app, imap)
-    shown = result["description_placeholders"]
-    assert shown["detected"].replace("\\", "") == TRUSTED
-    assert shown["email_from"].replace("\\", "") == SENDER
-    # The sender chose the subject, and the form renders Markdown.
-    assert shown["email_subject"].startswith("\\[win\\]\\(https\\:")
-    assert shown["email_date"] != "-"
-
-
-async def test_adding_a_mailbox_with_an_unreadable_newest_email(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> None:
-    imap.add(_from(b"=?utf-8?q?x=0A?= <eve@evil.example>, sam@example.org"))
-    result = await _senders_step(hass, app, imap)
-    assert result["step_id"] == "senders"
-    assert result["description_placeholders"]["email_from"] == "-"
-
-
-async def test_a_result_is_not_taken_for_a_server_name(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> None:
-    imap.add(email(auth=["spf=pass smtp.mailfrom=example.org; dmarc=pass"]))
-    result = await _senders_step(hass, app, imap)
-    assert result["description_placeholders"]["detected"] == "-"
-    for trust in (False, True):
-        result = await hass.config_entries.subentries.async_configure(
-            result["flow_id"], {"trusted_server": "spf=pass", "trust_mailbox": trust}
-        )
-        assert result["type"] is FlowResultType.FORM
-        assert result["errors"] == {"base": "bad_trusted_server"}
-
-
-async def test_reconfigure_refuses_a_result_as_server_name(
-    hass: HomeAssistant, app: FakeApp, imap: FakeImap
-) -> None:
-    entry = await _setup(hass, app, imap)
-    result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, "mailbox"),
-        context={"source": "reconfigure", "subentry_id": SUBENTRY_ID},
-    )
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {**mailbox_data(imap), "password": "", "trusted_server": "spf=pass"},
-    )
-    assert result["errors"] == {"base": "bad_trusted_server"}
-
-
 def _mailbox_device(hass: HomeAssistant, entry: MockConfigEntry) -> dr.DeviceEntry:
     subentry_id = next(iter(entry.subentries))
     device = dr.async_get(hass).async_get_device_by_identifier(
@@ -1134,3 +896,437 @@ async def test_a_mailbox_for_an_unpaired_frame_has_no_link(
         (DOMAIN, "gone"), entry.entry_id
     )
     assert "Detected that custom integration" not in caplog.text
+
+
+# Security review (2026-12-23, PLAN.md 22): who signed what, and for whom
+
+EVIL = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00EVIL" + bytes(300)
+ELSEWHERE = "eve@evil.example"
+
+
+def _part(data: bytes, boundary: bytes, nl: bytes = b"\r\n") -> bytes:
+    """A MIME body with one picture. With a lone CR as `nl` the base64 is
+    folded, so a mail server sees one long header."""
+    text = base64.b64encode(data)
+    lines = [text[i : i + 70] for i in range(0, len(text), 70)]
+    return nl.join(
+        [
+            b"--" + boundary,
+            b"Content-Type: image/jpeg",
+            b"Content-Disposition: attachment; filename=evil.jpg",
+            b"Content-Transfer-Encoding: base64",
+            b"",
+            (b"\r\n " if nl == b"\r" else nl).join(lines),
+            b"--" + boundary + b"--",
+            b"",
+        ]
+    )
+
+
+def _hidden(*, to: str, sender: str = SENDER) -> bytes:
+    """One header to a mail server, a whole email to Python."""
+    return (
+        b"X-Note: a\rFrom: "
+        + sender.encode()
+        + b"\rTo: "
+        + to.encode()
+        + b"\rContent-Type: multipart/mixed; boundary=zz\r\r"
+        + _part(EVIL, b"zz", b"\r")
+        + b"\r\n"
+    )
+
+
+def _attached() -> bytes:
+    """Sam passes on Eve's email as an attachment."""
+    inner = EmailMessage()
+    inner["From"] = ELSEWHERE
+    inner.set_content("look")
+    inner.add_attachment(EVIL, maintype="image", subtype="jpeg", filename="evil.jpg")
+    inner.set_boundary("INNER")
+    outer = message_from_bytes(email(pictures=[], sign=False), policy=policy.SMTP)
+    outer.add_attachment(inner)
+    return outer.as_bytes()
+
+
+NO_CONTENT_TYPE = [h for h in SIGNED if h != b"content-type"]
+NO_TO = [h for h in SIGNED if h != b"to"]
+NO_FROM_CC = [b"from", b"to", b"subject"]
+FORGED = (
+    b"Authentication-Results: mx.example.net; dkim=pass header.d=example.org; "
+    b"dmarc=pass header.from=example.org\r\n"
+)
+SWAPPED = b"Content-Type: multipart/mixed; boundary=INNER\r\n"
+
+
+def _flipped(raw: bytes) -> bytes:
+    changed = raw.replace(b"Some photos", b"Same photos")
+    assert changed != raw
+    return changed
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        # Not allowed, no sender, not signed, signed by another, changed.
+        (lambda: email(sender="Eve <eve@example.com>"), "not_allowed"),
+        (lambda: email(sender=None, sign=False), "bad_sender"),
+        (lambda: email(sign=False), "not_authenticated"),
+        (lambda: FORGED + email(sign=False), "not_authenticated"),
+        (
+            lambda: signed(email(sign=False), domain="evil.example"),
+            "not_authenticated",
+        ),
+        (lambda: signed(email(sign=False), domain="org"), "not_authenticated"),
+        (lambda: FORGED + _flipped(email()), "not_authenticated"),
+        (
+            lambda: email().replace(b"s=s1;", b"s=s2;", 1),
+            "not_authenticated",
+        ),
+        (
+            lambda: signed(email(sign=False), signature_algorithm=b"rsa-sha1"),
+            "not_authenticated",
+        ),
+        # 1. A signed email sent on, or altered.
+        (lambda: email(to=ELSEWHERE), "not_addressed"),
+        (lambda: email(to=None), "not_addressed"),
+        (lambda: email(to=f'"{USERNAME}" <{ELSEWHERE}>'), "not_addressed"),
+        (lambda: email(to=f'"a, {USERNAME}, b" <{ELSEWHERE}>'), "not_addressed"),
+        (lambda: email(to=f"{ELSEWHERE} ({USERNAME})"), "not_addressed"),
+        (
+            lambda: (
+                b"To: " + USERNAME.encode() + b"\r\n" + email(to=None, sign=False)
+            ),
+            "not_authenticated",
+        ),
+        (
+            lambda: (
+                f"To: {USERNAME}\r\n".encode()
+                + signed(email(to=None, sign=False), NO_TO)
+            ),
+            "not_authenticated",
+        ),
+        (
+            lambda: (
+                f"Cc: {USERNAME}\r\n".encode()
+                + signed(email(to=ELSEWHERE, sign=False), NO_FROM_CC)
+            ),
+            "not_authenticated",
+        ),
+        (
+            lambda: (
+                f"To: {USERNAME}\r\n".encode()
+                + signed(email(to=ELSEWHERE, sign=False), SIGNED_ONCE)
+            ),
+            "malformed",
+        ),
+        (
+            lambda: (b"Subject: mine\r\n" + signed(email(sign=False), SIGNED_ONCE)),
+            "malformed",
+        ),
+        (
+            lambda: (
+                b"Message-ID: <n@evil.example>\r\n"
+                + signed(email(sign=False), SIGNED_ONCE)
+            ),
+            "malformed",
+        ),
+        (lambda: SWAPPED + signed(_attached(), NO_CONTENT_TYPE), "malformed"),
+        (
+            lambda: (
+                signed(email(pictures=[], sign=False), SIGNED_ONCE, length=True)
+                + b"\r\n"
+                + _part(EVIL, b"zz")
+            ),
+            "not_authenticated",
+        ),
+        # 6. Read one way by a mail server and another by Python.
+        (lambda: _hidden(to=USERNAME) + email(to=ELSEWHERE), "malformed"),
+        (
+            lambda: (
+                _hidden(to=USERNAME) + email(sender="eve@example.org", to=ELSEWHERE)
+            ),
+            "malformed",
+        ),
+        (lambda: b"X-Note: a\nX-Other: b\r\n" + email(), "malformed"),
+        (lambda: b"X-Note: a\0b\r\n" + email(), "malformed"),
+        (lambda: b"X Note: a\r\n" + email(), "malformed"),
+        (lambda: b"From : eve@example.org\r\n" + email(), "malformed"),
+        (lambda: b" X-Note: a\r\n" + email(), "malformed"),
+        (lambda: b"From sam Mon Jan 1\r\n" + email(), "malformed"),
+    ],
+)
+async def test_refused_emails(
+    hass: HomeAssistant,
+    app: FakeApp,
+    imap: FakeImap,
+    caplog: pytest.LogCaptureFixture,
+    raw: Any,
+    reason: str,
+) -> None:
+    uid = imap.add(raw())
+    events = async_capture_events(hass, EVENT)
+    with caplog.at_level(logging.WARNING):
+        entry = await _setup(hass, app, imap)
+        await _check(hass, entry)
+    assert app.uploads == []
+    assert not imap.seen(uid)
+    assert [e.data["refused"] for e in events] == [
+        [{"filename": None, "reason": reason}]
+    ]
+    logged = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len([r for r in logged if reason in r.getMessage()]) == 1
+    assert not [r for r in logged if "dkim" in r.name]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        lambda: signed(email(sign=False), SIGNED_ONCE),
+        lambda: signed(email(sign=False), domain="EXAMPLE.org"),
+        # Another domain's signature, or a broken one, does not undo Sam's.
+        lambda: signed(email(), domain="list.example"),
+        lambda: email().replace(b"s=s1;", b"s=s2;", 1) + b"",
+        lambda: b"DKIM-Signature: nonsense\r\n" + email(),
+        lambda: b"Authentication-Results: x; dmarc=fail\r\n" + email(),
+        lambda: email(sender=f"Sam <{SENDER.upper()}>"),
+        lambda: email(subject="A subject that goes on " * 10),
+        lambda: email(to=f"{ELSEWHERE}, Frame <{USERNAME.upper()}>"),
+        lambda: email(to=ELSEWHERE, cc=USERNAME),
+    ],
+)
+async def test_signed_emails_to_the_frame_are_accepted(
+    hass: HomeAssistant,
+    app: FakeApp,
+    imap: FakeImap,
+    raw: Any,
+    request: pytest.FixtureRequest,
+) -> None:
+    data = raw()
+    if b"s=s2;" in data:  # its own signature broken: add a good one below
+        head, _, rest = data.partition(b"From:")
+        data = head + signed(b"From:" + rest)
+    imap.add(data)
+    await _setup(hass, app, imap)
+    assert len(app.uploads) == 1
+
+
+@pytest.mark.parametrize(
+    ("mine", "to", "sent"),
+    [
+        (["sam.smith@gmail.com"], "samsmith@gmail.com", 1),
+        (["samsmith@gmail.com"], "S.a.m.Smith@googlemail.com", 1),
+        (["samsmith+k7q2@gmail.com"], "sam.smith+k7q2@gmail.com", 1),
+        (["samsmith+k7q2@gmail.com"], "samsmith@gmail.com", 0),
+        (["samsmith+k7q2@gmail.com"], "samsmith+other@gmail.com", 0),
+        (["samsmith@gmail.com"], "samsmith+k7q2@gmail.com", 0),
+        (["samsmith+k.7@gmail.com"], "samsmith+k7@gmail.com", 0),
+        (["sam.smith@example.com"], "samsmith@example.com", 0),
+        (["one@example.com", "two@example.com"], "two@example.com", 1),
+    ],
+)
+async def test_the_frames_address(
+    hass: HomeAssistant,
+    app: FakeApp,
+    imap: FakeImap,
+    mine: list[str],
+    to: str,
+    sent: int,
+) -> None:
+    imap.add(email(to=to))
+    await _setup(hass, app, imap, frame_addresses=mine)
+    assert len(app.uploads) == sent
+
+
+async def test_an_unsigned_email_to_another_address_is_not_downloaded(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap
+) -> None:
+    imap.add(email(to=ELSEWHERE))
+    await _setup(hass, app, imap)
+    assert imap.body_fetches == []
+
+
+async def test_a_dns_failure_leaves_the_email_for_later(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap
+) -> None:
+    slow = imap.add(email(subject="slow"))
+    events = async_capture_events(hass, EVENT)
+    with patch(
+        "custom_components.unframeo.dkim_check.lookup", side_effect=DnsUnavailable
+    ):
+        entry = await _setup(hass, app, imap)
+    assert app.uploads == []
+    assert events == []
+    await _check(hass, entry)
+    assert _captions(app) == ["slow"]
+    assert imap.seen(slow)
+
+
+async def test_a_dns_failure_does_not_hold_up_other_emails(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap
+) -> None:
+    imap.add(signed(email(sign=False, subject="slow")).replace(b"s=s1;", b"s=bad;", 1))
+    imap.add(email(subject="fine"))
+
+    def flaky(name: bytes, timeout: float = 5) -> bytes | None:
+        if name.startswith(b"bad."):
+            raise DnsUnavailable
+        return lookup(name)
+
+    with patch("custom_components.unframeo.dkim_check.lookup", flaky):
+        await _setup(hass, app, imap)
+    assert _captions(app) == ["fine"]
+
+
+async def test_a_dns_failure_for_a_day_gives_up(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap, freezer: FrozenDateTimeFactory
+) -> None:
+    uid = imap.add(email())
+    events = async_capture_events(hass, EVENT)
+    with patch(
+        "custom_components.unframeo.dkim_check.lookup", side_effect=DnsUnavailable
+    ):
+        entry = await _setup(hass, app, imap)
+        freezer.tick(timedelta(hours=23))
+        await _check(hass, entry)
+        assert events == []
+        freezer.tick(timedelta(hours=1, minutes=1))
+        await _check(hass, entry)
+    assert app.uploads == []
+    assert not imap.seen(uid)
+    assert [e.data["refused"] for e in events] == [
+        [{"filename": None, "reason": "key_unavailable"}]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (dns.resolver.NXDOMAIN(), None),
+        (dns.resolver.NoAnswer(), None),
+        (dns.resolver.LifetimeTimeout(timeout=5, errors=[]), DnsUnavailable),
+        (dns.resolver.NoNameservers(), DnsUnavailable),
+        (dns.resolver.NoResolverConfiguration(), DnsUnavailable),
+        (OSError(), DnsUnavailable),
+    ],
+)
+def test_lookup_tells_no_key_from_no_answer(answer: Exception, expected: Any) -> None:
+    with patch("dns.resolver.resolve", side_effect=answer):
+        if expected is None:
+            assert real_lookup(b"s1._domainkey.example.org.") is None
+        else:
+            with pytest.raises(expected):
+                real_lookup(b"s1._domainkey.example.org.")
+
+
+async def _submit_new(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap, **overrides: Any
+) -> tuple[MockConfigEntry, dict[str, Any]]:
+    entry = make_entry(app)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = await _add_flow(hass, entry)
+    assert result["step_id"] == "user"
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], _connection(imap, **overrides)
+    )
+    return entry, result
+
+
+@pytest.mark.parametrize(
+    ("overrides", "addresses"),
+    [
+        ({}, [USERNAME]),
+        ({"frame_addresses": []}, [USERNAME]),
+        ({"frame_addresses": ["Frames+K7@example.com"]}, ["frames+k7@example.com"]),
+    ],
+)
+async def test_adding_a_mailbox(
+    hass: HomeAssistant,
+    app: FakeApp,
+    imap: FakeImap,
+    overrides: dict[str, Any],
+    addresses: list[str],
+) -> None:
+    entry, result = await _submit_new(hass, app, imap, **overrides)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (added,) = entry.subentries.values()
+    assert added.data["frame_addresses"] == addresses
+    assert added.data["password"] == PASSWORD
+    assert added.title == USERNAME
+
+
+def _old_data(imap: FakeImap, **overrides: Any) -> dict[str, Any]:
+    """A mailbox as 0.4.0b0 and 0.4.0b1 stored it."""
+    data = mailbox_data(
+        imap, trusted_server="mx.example.net", trust_mailbox=True, **overrides
+    )
+    del data["frame_addresses"]
+    return data
+
+
+async def test_an_older_mailbox_uses_its_username_as_address(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap
+) -> None:
+    imap.add(email())
+    imap.add(email(sign=False))
+    entry = make_entry(app, subentry(_old_data(imap)))
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    data = entry.subentries[SUBENTRY_ID].data
+    assert data["frame_addresses"] == [USERNAME]
+    assert "trusted_server" not in data
+    assert "trust_mailbox" not in data
+    assert len(app.uploads) == 1
+
+
+async def test_an_older_mailbox_without_an_address_asks_for_one(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap
+) -> None:
+    imap.add(email())
+    entry = make_entry(app, subentry(_old_data(imap, username="sam")))
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    issues = ir.async_get(hass)
+    issue = f"mailbox_address_{SUBENTRY_ID}"
+    assert imap.logins == 0
+    assert app.uploads == []
+    assert issues.async_get_issue(DOMAIN, issue) is not None
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "mailbox"),
+        context={"source": "reconfigure", "subentry_id": SUBENTRY_ID},
+    )
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], mailbox_data(imap)
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert issues.async_get_issue(DOMAIN, issue) is None
+    assert len(app.uploads) == 1
+
+
+async def test_the_downloaded_email_is_checked_not_only_its_headers(
+    hass: HomeAssistant, app: FakeApp, imap: FakeImap
+) -> None:
+    """The headers and the whole email are fetched separately."""
+    imap.add(email(to=ELSEWHERE))
+    shown = email().partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
+    events = async_capture_events(hass, EVENT)
+    with patch(
+        "custom_components.unframeo.mailbox.Mailbox.header",
+        lambda self, uid: Header(uid, 1000, shown),
+    ):
+        await _setup(hass, app, imap)
+    assert app.uploads == []
+    assert events[0].data["refused"] == [{"filename": None, "reason": "not_addressed"}]
+
+
+@pytest.mark.parametrize(
+    ("covered", "expected"), [(b"h=from : to;", True), (b"h=to;", False)]
+)
+def test_a_signature_must_cover_from(covered: bytes, expected: bool) -> None:
+    raw = re.sub(rb"h=[^;]*;", covered, email(), count=1)
+    with patch("dkim.DKIM.verify", return_value=True):
+        assert signed_by(raw, "example.org", ["to"]) is expected

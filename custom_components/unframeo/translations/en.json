@@ -213,6 +213,10 @@
     "mailbox_login": {
       "title": "The mailbox {mailbox} refused the login",
       "description": "Pictures emailed to {mailbox} are not reaching the frame. Open the Frameo integration, find the mailbox under it, choose Reconfigure and enter the password again (or a new app password)."
+    },
+    "mailbox_address": {
+      "title": "The mailbox {mailbox} needs the frame's address",
+      "description": "Only emails addressed to the frame are sent to it now, and the address of {mailbox} is not known. No emailed pictures are sent until you give it: open the Frameo integration, find the mailbox under it, choose Reconfigure and fill in the frame's address."
     }
   },
   "config_subentries": {
@@ -224,7 +228,7 @@
       "step": {
         "user": {
           "title": "Add a mailbox for pictures",
-          "description": "Pictures emailed as attachments from an allowed sender go to the frame. Use a mailbox for nothing else: emails opened first in a mail app or webmail are skipped. First send it a test email from your own address on another account: the next step reads your provider's name from the newest email.",
+          "description": "Pictures emailed as attachments from an allowed sender go to the frame. Use a mailbox for nothing else: emails opened first in a mail app or webmail are skipped.",
           "data": {
             "server": "IMAP server",
             "port": "Port",
@@ -233,6 +237,7 @@
             "folder": "Folder",
             "frame": "Frame",
             "allowed_senders": "Allowed senders",
+            "frame_addresses": "Frame's address",
             "caption_from_subject": "Caption from the subject",
             "move_to": "Move done emails to",
             "check_interval": "Check interval",
@@ -245,23 +250,12 @@
             "password": "An app password where the provider has them.",
             "folder": "The folder to look in for new emails.",
             "frame": "The frame the pictures go to.",
-            "allowed_senders": "Only emails from these addresses are sent to the frame, one address each.",
+            "allowed_senders": "Only emails from these addresses are sent to the frame, one address each. The check proves which domain sent an email, and trusts that domain's provider to stop its users from posing as each other.",
+            "frame_addresses": "The address people send pictures to. An email must have it in To or Cc, so Bcc does not work. Empty: the username, if that is an email address. Add each alias you use, or give only a hard-to-guess one to keep strangers out.",
             "caption_from_subject": "Show the email's subject with each picture, without Re: and Fwd: and cut to 100 characters.",
             "move_to": "Move each email here once its pictures are sent. Empty: only mark it read.",
             "check_interval": "Minutes between checks of the mailbox.",
             "daily_cap": "The most pictures sent in 24 hours. Over it the rest wait."
-          }
-        },
-        "senders": {
-          "title": "Check who sent each email",
-          "description": "From is easy to forge, so the mailbox provider's own check must pass too. Its server name is read from the newest email.\n\nName found: {detected}\n\nFrom: {email_from}\n\nSubject: {email_subject}\n\nDate: {email_date}\n\nOnly continue with this name if that is the test email you sent. If not, close this, send a test email and add the mailbox again.",
-          "data": {
-            "trusted_server": "Trusted server name",
-            "trust_mailbox": "Trust the mailbox's own filtering"
-          },
-          "data_description": {
-            "trusted_server": "The name your mailbox provider writes at the start of the Authentication-Results header. Only that server's verdict counts.",
-            "trust_mailbox": "Accept emails from allowed addresses when the trusted server wrote no verdict. An email it did not pass, or that any server marked dmarc=fail, is still refused. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
           }
         },
         "reconfigure": {
@@ -275,12 +269,11 @@
             "folder": "Folder",
             "frame": "Frame",
             "allowed_senders": "Allowed senders",
+            "frame_addresses": "Frame's address",
             "caption_from_subject": "Caption from the subject",
             "move_to": "Move done emails to",
             "check_interval": "Check interval",
-            "daily_cap": "Daily cap",
-            "trusted_server": "Trusted server name",
-            "trust_mailbox": "Trust the mailbox's own filtering"
+            "daily_cap": "Daily cap"
           },
           "data_description": {
             "server": "The mailbox's IMAP server, such as imap.gmail.com. TLS is always used.",
@@ -289,13 +282,12 @@
             "password": "Leave empty to keep the current one.",
             "folder": "The folder to look in for new emails.",
             "frame": "The frame the pictures go to.",
-            "allowed_senders": "Only emails from these addresses are sent to the frame, one address each.",
+            "allowed_senders": "Only emails from these addresses are sent to the frame, one address each. The check proves which domain sent an email, and trusts that domain's provider to stop its users from posing as each other.",
+            "frame_addresses": "The address people send pictures to. An email must have it in To or Cc, so Bcc does not work. Empty: the username, if that is an email address. Add each alias you use, or give only a hard-to-guess one to keep strangers out.",
             "caption_from_subject": "Show the email's subject with each picture, without Re: and Fwd: and cut to 100 characters.",
             "move_to": "Move each email here once its pictures are sent. Empty: only mark it read.",
             "check_interval": "Minutes between checks of the mailbox.",
-            "daily_cap": "The most pictures sent in 24 hours. Over it the rest wait.",
-            "trusted_server": "The name your mailbox provider writes at the start of the Authentication-Results header. Only that server's verdict counts.",
-            "trust_mailbox": "Accept emails from allowed addresses when the trusted server wrote no verdict. An email it did not pass, or that any server marked dmarc=fail, is still refused. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
+            "daily_cap": "The most pictures sent in 24 hours. Over it the rest wait."
           }
         }
       },
@@ -304,8 +296,8 @@
         "cannot_connect": "Cannot reach the IMAP server over TLS.",
         "bad_folder": "The mailbox has no such folder.",
         "bad_senders": "Each allowed sender must be one email address.",
-        "trusted_server_required": "Give the trusted server name, or trust the mailbox's own filtering.",
-        "bad_trusted_server": "That is a result, not a server name: a name has no = in it. If your provider writes no name, leave it empty."
+        "bad_addresses": "Each frame's address must be one email address.",
+        "address_required": "Give the frame's address: the username is not an email address."
       },
       "abort": {
         "not_loaded": "Set up the unframeo app first.",

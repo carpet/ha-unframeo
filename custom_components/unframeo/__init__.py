@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
@@ -15,7 +16,14 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .api import UnframeoApi
-from .const import CONF_TOKEN, CONF_URL, DOMAIN, SUBENTRY_MAILBOX
+from .const import (
+    CONF_ADDRESSES,
+    CONF_TOKEN,
+    CONF_URL,
+    CONF_USERNAME,
+    DOMAIN,
+    SUBENTRY_MAILBOX,
+)
 from .coordinator import (
     InfoCoordinator,
     PhotosCoordinator,
@@ -24,8 +32,14 @@ from .coordinator import (
     UnframeoData,
     orphan_issue_id,
 )
+from .email_check import is_address
 from .history import SentHistory
-from .mailbox_coordinator import MailboxCoordinator, MailboxStore, login_issue_id
+from .mailbox_coordinator import (
+    MailboxCoordinator,
+    MailboxStore,
+    address_issue_id,
+    login_issue_id,
+)
 from .services import async_setup_services
 from .slots import Slots
 
@@ -50,6 +64,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     await history.async_load()
     slots = Slots(hass, entry.entry_id, on_deleted=history.async_forget)
     await slots.async_load()
+    _update_old_mailboxes(hass, entry)
     mailboxes = {
         sid: MailboxCoordinator(hass, entry, sub)
         for sid, sub in entry.subentries.items()
@@ -125,6 +140,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+@callback
+def _update_old_mailboxes(hass: HomeAssistant, entry: UnframeoConfigEntry) -> None:
+    """Mailboxes added before 0.4.0b2 have no frame's address, and settings no
+    longer used. Without an address nothing is sent until the user gives one."""
+    for sid, sub in list(entry.subentries.items()):
+        if sub.subentry_type != SUBENTRY_MAILBOX:
+            continue
+        addresses = sub.data.get(CONF_ADDRESSES)
+        if addresses is None:
+            username = sub.data[CONF_USERNAME]
+            addresses = [username.lower()] if is_address(username) else []
+            data = {
+                k: v
+                for k, v in sub.data.items()
+                if k not in ("trusted_server", "trust_mailbox")
+            }
+            hass.config_entries.async_update_subentry(
+                entry, sub, data={**data, CONF_ADDRESSES: addresses}
+            )
+        if not addresses:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                address_issue_id(sid),
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="mailbox_address",
+                translation_placeholders={"mailbox": sub.title},
+            )
+            entry.async_on_unload(
+                partial(ir.async_delete_issue, hass, DOMAIN, address_issue_id(sid))
+            )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> bool:

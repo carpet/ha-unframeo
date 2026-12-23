@@ -7,9 +7,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email import policy
-from email.errors import MisplacedEnvelopeHeaderDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
+from email.utils import getaddresses
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import UnframeoApiError
 from .const import (
+    CONF_ADDRESSES,
     CONF_CAPTION_SUBJECT,
     CONF_DAILY_CAP,
     CONF_FOLDER,
@@ -28,13 +29,12 @@ from .const import (
     CONF_PORT,
     CONF_SENDERS,
     CONF_SERVER,
-    CONF_TRUST_MAILBOX,
-    CONF_TRUSTED_SERVER,
     CONF_USERNAME,
     EVENT_EMAIL,
     SOURCE_EMAIL,
 )
 from .coordinator import UNREACHABLE_CODES
+from .dkim_check import DnsUnavailable, signed_by
 from .mailbox import Header, Mailbox, MailboxError
 from .services import async_send_photo
 
@@ -59,7 +59,12 @@ FRAME_CODES = UNREACHABLE_CODES | {"not_paired"}
 APP_CODES = {"busy", "cannot_connect", "unauthorised"}
 
 _PREFIX = re.compile(r"^(?:\s*(?:re|fwd?|fw)\s*:)+", re.IGNORECASE)
-AUTH_RESULTS = "Authentication-Results"
+# A header line, or the continuation of one. No space before the colon: some
+# software reads "From :" as From and some does not.
+_HEADER_LINE = re.compile(rb"[\x21-\x39\x3b-\x7e]+:|[ \t]")
+# Headers an email has once. A signature may cover only the lowest of two,
+# while Python reads the topmost.
+_ONCE = ("To", "Cc", "Subject", "Message-ID", "Content-Type")
 _ADDRESS = r"([a-z0-9!#$%&'*+/=?^_`{|}~.-]+@[a-z0-9.-]+)"
 # `address` or `name <address>`. The name is words, quoted strings and simple
 # comments; an unquoted @ < > , ; : in it is refused, as mail servers differ
@@ -102,152 +107,53 @@ def raw_headers(msg: EmailMessage, name: str) -> list[str]:
 
 def sender_address(msg: EmailMessage) -> str | None:
     """The one address in From, lowercased; None if there is not exactly one
-    From header of the plain form (_FROM). Strict, because the provider must
-    have read the same address for its verdict to be about this sender."""
-    if any(isinstance(d, MisplacedEnvelopeHeaderDefect) for d in msg.defects):
-        return None  # a "From :" line, which Python drops and others may read
+    From header of the plain form (_FROM). Strict, so there is no doubt whose
+    domain must have signed it."""
     values = raw_headers(msg, "From")
     match = _FROM.fullmatch(values[0]) if len(values) == 1 else None
     return (match[1] or match[2]).lower() if match else None
 
 
-def _comment_end(text: str, start: int) -> int | None:
-    """The index after the comment opening at `start`. None if it does not
-    end, or if quotes in it hold a bracket or semicolon: quotes mean nothing
-    in a comment, so whether the sender or the server wrote those is unclear."""
-    depth, quoted, i = 0, False, start
-    while i < len(text):
-        char = text[i]
-        if char == "\\":
-            i += 1
-        elif char == '"':
-            quoted = not quoted
-        elif quoted and char in "();":
-            return None
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return None
+def malformed(raw: bytes, msg: EmailMessage) -> bool:
+    """Whether the headers could be read another way than Python reads them:
+    by the signature check, or by a mail server on the way here. A lone CR
+    ends a line for Python only, so it can hide a second email in a header."""
+    head = raw.partition(b"\r\n\r\n")[0].removesuffix(b"\r\n")
+    lines = head.split(b"\r\n")
+    return (
+        any(char in line for line in lines for char in (b"\r", b"\n", b"\0"))
+        or not all(_HEADER_LINE.match(line) for line in lines)
+        or lines[0][:1] in (b" ", b"\t")
+        or any(len(raw_headers(msg, name)) > 1 for name in _ONCE)
+    )
 
 
-def _split(text: str) -> list[list[tuple[str | None, str]]] | None:
-    """A structured header value as its semicolon-separated parts, each a
-    list of words: (name, value) for name=value, else (None, word). Quoted
-    strings stay whole and comments are dropped. None if malformed."""
-    parts: list[list[tuple[str | None, str]]] = [[]]
-    name: str | None = None
-    word = ""
-    started = quoted = False
-
-    def finish() -> None:
-        nonlocal name, word, started, quoted
-        if started:
-            parts[-1].append((name, word))
-        name, word, started, quoted = None, "", False, False
-
-    i = 0
-    while i < len(text):
-        char = text[i]
-        if char == '"':
-            started = quoted = True
-            i += 1
-            while i < len(text) and text[i] != '"':
-                if text[i] == "\\":
-                    i += 1
-                word += text[i : i + 1]
-                i += 1
-            if i >= len(text):
-                return None
-        elif char == "(":
-            finish()
-            end = _comment_end(text, i)
-            if end is None:
-                return None
-            i = end
-            continue
-        elif char == ")":
-            return None
-        elif char in " \t":
-            finish()
-        elif char == ";":
-            finish()
-            parts.append([])
-        elif char == "=" and name is None and word and not quoted:
-            name, word = word, ""
-        else:
-            started = True
-            word += char
-        i += 1
-    finish()
-    return parts
+def is_address(text: str) -> bool:
+    return re.fullmatch(_ADDRESS, text, re.IGNORECASE | re.ASCII) is not None
 
 
-def _results(value: str) -> tuple[str, list[tuple[str, str, dict[str, str]]]] | None:
-    """An Authentication-Results value as (authserv-id, [(method, result,
-    properties)]), all lowercase (RFC 8601). The id is "" if the value starts
-    with a result instead. None if malformed."""
-    parts = _split(value.lower())
-    if parts is None:
-        return None
-    server = ""
-    if parts[0] and parts[0][0][0] is None:
-        server = parts.pop(0)[0][1]
-    results = []
-    for words in parts:
-        if not words or words[0][0] is None:
-            continue
-        method, result = words[0]
-        props = {name: text for name, text in words[1:] if name is not None}
-        results.append((method.partition("/")[0], result, props))
-    return server, results
+def _mailbox_of(address: str) -> str:
+    """An address in the form to compare. Gmail ignores dots before the @ and
+    has two domains; what follows a + must match, as it may be a secret."""
+    local, _, domain = address.strip().lower().rpartition("@")
+    if domain in ("gmail.com", "googlemail.com"):
+        user, plus, tag = local.partition("+")
+        local, domain = user.replace(".", "") + plus + tag, "gmail.com"
+    return f"{local}@{domain}"
 
 
-def newest_server(msg: EmailMessage) -> str:
-    """The authserv-id of the topmost Authentication-Results header, or ""."""
-    values = raw_headers(msg, AUTH_RESULTS)
-    parsed = _results(values[0]) if values else None
-    return parsed[0] if parsed else ""
-
-
-def authenticated(
-    msg: EmailMessage, sender: str, trusted: str, *, trust_mailbox: bool = False
-) -> bool:
-    """Whether the trusted server passed DMARC for the sender's domain, or
-    DKIM signed by that domain. Only headers that server wrote can pass, the
-    newest (topmost) of them (PLAN.md 20.2). A DMARC fail counts whoever
-    wrote it: a forger gains nothing by adding one. With `trust_mailbox`, an
-    email the trusted server wrote no verdict for is accepted."""
-    domain = sender.rpartition("@")[2]
-    verdict: list[tuple[str, str, dict[str, str]]] | None = None
-    for value in raw_headers(msg, AUTH_RESULTS):
-        parsed = _results(value)
-        if parsed is None:
-            return False  # it could be the trusted server's own
-        server, results = parsed
-        if any(m == "dmarc" and result == "fail" for m, result, _ in results):
-            return False
-        if verdict is None and server and server == trusted.lower():
-            verdict = results
-    if verdict is None:
-        return trust_mailbox
-    for method, result, props in verdict:
-        if result != "pass":
-            continue
-        # The domain must be named: without it, the provider may have read
-        # another From address than we did.
-        if method == "dmarc":
-            named = [props.get("header.from", "")]
-        elif method == "dkim":
-            named = [props.get("header.d", ""), props.get("header.i", "")]
-        else:
-            continue
-        if domain in (n.rpartition("@")[2] for n in named):
-            return True
-    return False
+def addressed_in(msg: EmailMessage, addresses: list[str]) -> list[str]:
+    """Which of "to" and "cc" name one of the frame's addresses. Names and
+    comments do not count: the sender may have copied them from anyone."""
+    mine = {_mailbox_of(a) for a in addresses}
+    return [
+        name.lower()
+        for name in ("To", "Cc")
+        if any(
+            _mailbox_of(address) in mine
+            for _, address in getaddresses(raw_headers(msg, name))
+        )
+    ]
 
 
 def picture_type(data: bytes) -> str | None:
@@ -397,6 +303,20 @@ class EmailCheck:
             await self.store.async_save()
             return False
 
+    async def _refuse(
+        self, record: dict[str, Any], sender: str | None, subject: str, reason: str
+    ) -> None:
+        """Refuse an email whole. It stays unread and is not looked at again."""
+        record.update(done=True, whole=True)
+        await self.store.async_save()
+        _LOGGER.warning(
+            "Email to %s from %s not sent to the frame: %s",
+            self.title,
+            sender or "no single sender",
+            reason,
+        )
+        self._fire(sender, subject, [], [{"filename": None, "reason": reason}])
+
     async def _handle(self, uid: int) -> bool:
         """Handle one email. True stops the check (frame or app not ready,
         or the daily cap reached)."""
@@ -413,21 +333,25 @@ class EmailCheck:
             return False
         sender = sender_address(msg)
         subject = str(msg.get("Subject") or "")
-        reason = self._refuse_whole(msg, sender, head.size)
-        if reason:
-            record.update(done=True, whole=True)
-            await self.store.async_save()
-            _LOGGER.warning(
-                "Email to %s from %s not sent to the frame: %s",
-                self.title,
-                sender or "no single sender",
-                reason,
-            )
-            self._fire(sender, subject, [], [{"filename": None, "reason": reason}])
+        if reason := self._refuse_whole(msg, head.raw, head.size):
+            await self._refuse(record, sender, subject, reason)
             return False
-        assert sender is not None
+        # From here on only these bytes count: what is checked is what is sent.
         raw = await self._run(self.box.body, uid)
         full = BytesParser(policy=policy.default).parsebytes(raw)
+        sender = sender_address(full)
+        subject = str(full.get("Subject") or "")
+        reason = self._refuse_whole(full, raw, len(raw))
+        if reason is None:
+            try:
+                reason = await self._unsigned(record, full, raw, now)
+            except DnsUnavailable as err:
+                await self.store.async_save()
+                _LOGGER.info("Cannot check who signed an email yet: %s", err)
+                return False  # tried again at the next check
+        if reason:
+            await self._refuse(record, sender, subject, reason)
+            return False
         pics = pictures(full)
         caption = clean_caption(subject) if self.data[CONF_CAPTION_SUBJECT] else None
         for pic in pics:
@@ -457,23 +381,37 @@ class EmailCheck:
         self._fire(sender, subject, sent, refused)
         return False
 
-    def _refuse_whole(
-        self, msg: EmailMessage, sender: str | None, size: int
-    ) -> str | None:
+    def _refuse_whole(self, msg: EmailMessage, raw: bytes, size: int) -> str | None:
+        """Why to refuse an email, from its headers alone."""
+        sender = sender_address(msg)
+        if malformed(raw, msg):
+            return "malformed"
         if sender is None:
             return "bad_sender"
         if sender not in {s.lower() for s in self.data[CONF_SENDERS]}:
             return "not_allowed"
-        if not authenticated(
-            msg,
-            sender,
-            self.data[CONF_TRUSTED_SERVER],
-            trust_mailbox=self.data[CONF_TRUST_MAILBOX],
-        ):
-            return "not_authenticated"
+        if not addressed_in(msg, self.data[CONF_ADDRESSES]):
+            return "not_addressed"
         if size > MAX_MESSAGE_BYTES:
             return "too_big"
         return None
+
+    async def _unsigned(
+        self, record: dict[str, Any], msg: EmailMessage, raw: bytes, now: datetime
+    ) -> str | None:
+        """Why the signature does not do, or None if it does. Raises
+        DnsUnavailable while DNS has not failed for GIVE_UP yet."""
+        domain = (sender_address(msg) or "").rpartition("@")[2]
+        headers = addressed_in(msg, self.data[CONF_ADDRESSES])
+        try:
+            signed = await self._run(signed_by, raw, domain, headers)
+        except DnsUnavailable:
+            since = record.setdefault("dns_failing_since", now.isoformat())
+            if now - datetime.fromisoformat(since) < GIVE_UP:
+                raise
+            return "key_unavailable"
+        record.pop("dns_failing_since", None)
+        return None if signed else "not_authenticated"
 
     @staticmethod
     def _resolved(record: dict[str, Any], index: int) -> bool:

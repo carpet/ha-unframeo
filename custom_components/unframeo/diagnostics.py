@@ -7,10 +7,9 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .const import (
+    CONF_ADDRESSES,
     CONF_INFO_INTERVAL,
     CONF_SENDERS,
-    CONF_TRUST_MAILBOX,
-    CONF_TRUSTED_SERVER,
     DEFAULT_INFO_INTERVAL,
 )
 from .coordinator import UnframeoConfigEntry
@@ -37,9 +36,8 @@ async def async_get_config_entry_diagnostics(
         # No server, username, password or addresses.
         "mailboxes": [
             {
-                "trusted_server": m.subentry.data[CONF_TRUSTED_SERVER],
-                "trust_mailbox": m.subentry.data[CONF_TRUST_MAILBOX],
                 "allowed_senders": len(m.subentry.data[CONF_SENDERS]),
+                "frame_addresses": len(m.subentry.data[CONF_ADDRESSES]),
                 "reachable": m.reachable,
             }
             for m in data.mailboxes.values()

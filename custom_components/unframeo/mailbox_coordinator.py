@@ -13,7 +13,7 @@ from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_CHECK_INTERVAL, CONF_FRAME, DOMAIN
+from .const import CONF_ADDRESSES, CONF_CHECK_INTERVAL, CONF_FRAME, DOMAIN
 from .coordinator import UnframeoConfigEntry
 from .email_check import CheckResult, EmailCheck
 from .mailbox import MailboxAuthError, MailboxError
@@ -27,6 +27,10 @@ DAY = timedelta(hours=24)
 
 def login_issue_id(subentry_id: str) -> str:
     return f"mailbox_login_{subentry_id}"
+
+
+def address_issue_id(subentry_id: str) -> str:
+    return f"mailbox_address_{subentry_id}"
 
 
 class MailboxStore:
@@ -116,6 +120,8 @@ class MailboxCoordinator(DataUpdateCoordinator[CheckResult]):
 
     async def _async_update_data(self) -> CheckResult:
         previous = self.data or CheckResult()
+        if not self.subentry.data[CONF_ADDRESSES]:
+            return previous  # a repair issue asks for one (__init__.py)
         status = self.config_entry.runtime_data.status
         if not status.last_update_success:
             return previous  # the app is down: the pictures could not go anyway

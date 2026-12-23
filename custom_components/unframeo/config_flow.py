@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from email import policy
-from email.message import EmailMessage
-from email.parser import BytesParser
 from email.utils import parseaddr
 import logging
-import re
 from typing import Any
 
 from homeassistant.config_entries import (
@@ -35,6 +30,7 @@ import voluptuous as vol
 
 from .api import CannotConnect, InvalidAuth, UnframeoApi, UnframeoApiError
 from .const import (
+    CONF_ADDRESSES,
     CONF_CAPTION_SUBJECT,
     CONF_CHECK_INTERVAL,
     CONF_DAILY_CAP,
@@ -47,8 +43,6 @@ from .const import (
     CONF_SENDERS,
     CONF_SERVER,
     CONF_TOKEN,
-    CONF_TRUST_MAILBOX,
-    CONF_TRUSTED_SERVER,
     CONF_URL,
     CONF_USERNAME,
     DEFAULT_CHECK_INTERVAL,
@@ -60,7 +54,7 @@ from .const import (
     DOMAIN,
     SUBENTRY_MAILBOX,
 )
-from .email_check import newest_server, sender_address
+from .email_check import is_address
 from .mailbox import Mailbox, MailboxAuthError, MailboxError, MailboxFolderError
 
 _LOGGER = logging.getLogger(__name__)
@@ -182,34 +176,8 @@ class UnframeoOptionsFlow(OptionsFlow):
         return self.async_show_form(step_id="init", data_schema=schema)
 
 
-@dataclass(frozen=True)
-class Detected:
-    """The trusted server name found in the newest email, and what to show
-    of that email so the user can tell whether it is their own."""
-
-    server: str = ""
-    sender: str = ""
-    subject: str = ""
-    date: str = ""
-
-
-def _header_text(msg: EmailMessage, name: str) -> str:
-    """A header for display, or "" if it is missing or cannot be read."""
-    try:
-        return " ".join(str(msg.get(name) or "").split())[:100]
-    except Exception:
-        return ""
-
-
-def _shown(text: str) -> str:
-    """Text a stranger may have written, for a form that renders Markdown."""
-    return re.sub(r"([!-/:-@\[-`{-~])", r"\\\1", text) or "-"
-
-
-def _try_mailbox(data: dict[str, Any], *, detect: bool) -> Detected:
-    """Log in and select the folder (blocking). With `detect`, look for the
-    authserv-id in the newest email's topmost Authentication-Results header
-    (PLAN.md 20.9, 3)."""
+def _try_mailbox(data: dict[str, Any]) -> None:
+    """Log in and select the folder (blocking)."""
     box = Mailbox(
         data[CONF_SERVER],
         data[CONF_PORT],
@@ -218,24 +186,11 @@ def _try_mailbox(data: dict[str, Any], *, detect: bool) -> Detected:
         data[CONF_FOLDER],
     )
     box.open()
-    try:
-        if not detect or (uid := box.newest()) is None:
-            return Detected()
-        head = box.header(uid)
-    finally:
-        box.close()
-    msg = BytesParser(policy=policy.default).parsebytes(head.raw, headersonly=True)
-    server = newest_server(msg)
-    return Detected(
-        "" if "=" in server else server,
-        sender_address(msg) or "",
-        _header_text(msg, "Subject"),
-        _header_text(msg, "Date"),
-    )
+    box.close()
 
 
-def _senders(value: list[str]) -> list[str] | None:
-    """The allowed addresses, lowercased; None if one is not an address."""
+def _addresses(value: list[str]) -> list[str] | None:
+    """Email addresses, lowercased; None if one is not an address."""
     out: list[str] = []
     for item in value:
         address = parseaddr(item.strip())[1].lower()
@@ -246,37 +201,21 @@ def _senders(value: list[str]) -> list[str] | None:
     return out or None
 
 
-async def _check_mailbox(
-    hass: HomeAssistant, data: dict[str, Any], *, detect: bool = False
-) -> tuple[str | None, Detected]:
-    """(error key or None, detected trusted server)."""
+async def _check_mailbox(hass: HomeAssistant, data: dict[str, Any]) -> str | None:
+    """An error key, or None if the mailbox can be used."""
     try:
-        detected = await hass.async_add_executor_job(
-            lambda: _try_mailbox(data, detect=detect)
-        )
+        await hass.async_add_executor_job(_try_mailbox, data)
     except MailboxAuthError:
-        return "invalid_auth", Detected()
+        return "invalid_auth"
     except MailboxFolderError:
-        return "bad_folder", Detected()
+        return "bad_folder"
     except MailboxError:
-        return "cannot_connect", Detected()
-    return None, detected
-
-
-def _server_error(server: str, trust: bool) -> str | None:
-    if "=" in server:
-        return "bad_trusted_server"  # a result such as spf=pass, not a name
-    if not server and not trust:
-        return "trusted_server_required"
+        return "cannot_connect"
     return None
 
 
 class MailboxFlow(ConfigSubentryFlow):
     """Add or change a mailbox whose emailed pictures go to a frame."""
-
-    def __init__(self) -> None:
-        self._data: dict[str, Any] = {}
-        self._detected = Detected()
 
     def _frames(self) -> list[SelectOptionDict]:
         entry = self._get_entry()
@@ -288,6 +227,9 @@ class MailboxFlow(ConfigSubentryFlow):
     def _schema(
         self, current: dict[str, Any], *, reconfigure: bool = False
     ) -> vol.Schema:
+        addresses = TextSelector(
+            TextSelectorConfig(type=TextSelectorType.EMAIL, multiple=True)
+        )
         fields: dict[Any, Any] = {
             vol.Required(CONF_SERVER, default=current.get(CONF_SERVER, "")): str,
             vol.Required(
@@ -307,45 +249,40 @@ class MailboxFlow(ConfigSubentryFlow):
             ): SelectSelector(SelectSelectorConfig(options=self._frames())),
             vol.Required(
                 CONF_SENDERS, default=current.get(CONF_SENDERS, [])
-            ): TextSelector(
-                TextSelectorConfig(type=TextSelectorType.EMAIL, multiple=True)
-            ),
+            ): addresses,
+            vol.Optional(
+                CONF_ADDRESSES, default=current.get(CONF_ADDRESSES, [])
+            ): addresses,
+            vol.Required(
+                CONF_CAPTION_SUBJECT,
+                default=current.get(CONF_CAPTION_SUBJECT, True),
+            ): bool,
+            vol.Optional(CONF_MOVE_TO, default=current.get(CONF_MOVE_TO, "")): str,
+            vol.Required(
+                CONF_CHECK_INTERVAL,
+                default=current.get(CONF_CHECK_INTERVAL, DEFAULT_CHECK_INTERVAL),
+            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+            vol.Required(
+                CONF_DAILY_CAP,
+                default=current.get(CONF_DAILY_CAP, DEFAULT_DAILY_CAP),
+            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=1000)),
         }
-        if reconfigure:
-            fields[
-                vol.Optional(
-                    CONF_TRUSTED_SERVER, default=current.get(CONF_TRUSTED_SERVER, "")
-                )
-            ] = str
-            fields[
-                vol.Required(
-                    CONF_TRUST_MAILBOX, default=current.get(CONF_TRUST_MAILBOX, False)
-                )
-            ] = bool
-        fields.update(
-            {
-                vol.Required(
-                    CONF_CAPTION_SUBJECT,
-                    default=current.get(CONF_CAPTION_SUBJECT, True),
-                ): bool,
-                vol.Optional(CONF_MOVE_TO, default=current.get(CONF_MOVE_TO, "")): str,
-                vol.Required(
-                    CONF_CHECK_INTERVAL,
-                    default=current.get(CONF_CHECK_INTERVAL, DEFAULT_CHECK_INTERVAL),
-                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
-                vol.Required(
-                    CONF_DAILY_CAP,
-                    default=current.get(CONF_DAILY_CAP, DEFAULT_DAILY_CAP),
-                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=1000)),
-            }
-        )
         return vol.Schema(fields)
 
     def _common_errors(self, user_input: dict[str, Any]) -> str | None:
-        senders = _senders(user_input.get(CONF_SENDERS) or [])
+        senders = _addresses(user_input.get(CONF_SENDERS) or [])
         if senders is None:
             return "bad_senders"
+        mine = user_input.get(CONF_ADDRESSES)
+        if not mine:
+            if not is_address(user_input[CONF_USERNAME]):
+                return "address_required"
+            mine = [user_input[CONF_USERNAME]]
+        addresses = _addresses(mine)
+        if addresses is None:
+            return "bad_addresses"
         user_input[CONF_SENDERS] = senders
+        user_input[CONF_ADDRESSES] = addresses
         return None
 
     async def async_step_user(
@@ -358,56 +295,19 @@ class MailboxFlow(ConfigSubentryFlow):
             data = {**user_input}
             error = self._common_errors(data)
             if error is None:
-                error, self._detected = await _check_mailbox(
-                    self.hass, data, detect=True
-                )
+                error = await _check_mailbox(self.hass, data)
             if error:
                 errors["base"] = error
             else:
-                self._data = data
-                return await self.async_step_senders()
+                return self.async_create_entry(
+                    title=data[CONF_USERNAME], data=data, unique_id=_unique_id(data)
+                )
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(
                 self._schema({}), user_input or {}
             ),
             errors=errors,
-        )
-
-    async def async_step_senders(
-        self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            server = (user_input.get(CONF_TRUSTED_SERVER) or "").strip().lower()
-            trust = bool(user_input.get(CONF_TRUST_MAILBOX))
-            if error := _server_error(server, trust):
-                errors["base"] = error
-            else:
-                data = {
-                    **self._data,
-                    CONF_TRUSTED_SERVER: server,
-                    CONF_TRUST_MAILBOX: trust,
-                }
-                return self.async_create_entry(
-                    title=data[CONF_USERNAME], data=data, unique_id=_unique_id(data)
-                )
-        schema = vol.Schema(
-            {
-                vol.Optional(CONF_TRUSTED_SERVER, default=self._detected.server): str,
-                vol.Required(CONF_TRUST_MAILBOX, default=False): bool,
-            }
-        )
-        return self.async_show_form(
-            step_id="senders",
-            data_schema=schema,
-            errors=errors,
-            description_placeholders={
-                "detected": _shown(self._detected.server),
-                "email_from": _shown(self._detected.sender),
-                "email_subject": _shown(self._detected.subject),
-                "email_date": _shown(self._detected.date),
-            },
         )
 
     async def async_step_reconfigure(
@@ -421,16 +321,9 @@ class MailboxFlow(ConfigSubentryFlow):
             data = {**current, **user_input}
             if not user_input.get(CONF_PASSWORD):
                 data[CONF_PASSWORD] = current[CONF_PASSWORD]
-            data[CONF_TRUSTED_SERVER] = (
-                (data.get(CONF_TRUSTED_SERVER) or "").strip().lower()
-            )
             error = self._common_errors(data)
             if error is None:
-                error = _server_error(
-                    data[CONF_TRUSTED_SERVER], data[CONF_TRUST_MAILBOX]
-                )
-            if error is None:
-                error, _ = await _check_mailbox(self.hass, data)
+                error = await _check_mailbox(self.hass, data)
             if error:
                 errors["base"] = error
             else:

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0b2 (beta)
+
+- Security: pictures by email now need a DKIM signature by the sender's
+  domain, checked by the integration itself, on an email addressed to the
+  frame. Before, someone with a signed email from an allowed sender could
+  change its pictures, and some mailbox providers' verdicts could be forged.
+- New mailbox setting "Frame's address". Existing mailboxes use their
+  username; if that is not an email address, a repair issue asks for one and
+  nothing is sent until then. Pictures sent by Bcc are now refused.
+- The settings "Trusted server name" and "Trust the mailbox's own filtering"
+  are gone.
+- Emails with malformed or repeated headers are refused.
+- The app itself is unchanged.
+
 ## 0.4.0b1 (beta)
 
 - Includes 0.3.3: the photo count sensor updates within about a minute of

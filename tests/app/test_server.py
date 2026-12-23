@@ -108,6 +108,7 @@ async def test_status_unpaired(make_client) -> None:
         "default_frame": None,
         "client_name": None,
         "busy": False,
+        "photos_changed": None,
     }
 
 

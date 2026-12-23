@@ -92,7 +92,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
                     hass, retry_failed_polls(), f"{DOMAIN} retry polls"
                 )
             ]
-        elif photos.misses_a_frame():
+        # Asked here only, so a change is not lost while a retry runs.
+        elif photos.changed_on_page() or photos.misses_a_frame():
             photos.async_schedule_refresh()
 
     # After an info poll only: a send lists once its slot delete is done, and

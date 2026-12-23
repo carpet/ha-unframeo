@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import hmac
 import logging
 import os
@@ -83,9 +84,12 @@ class Permission:
 @dataclass
 class ManageCache:
     """Whether each frame lets this client manage photos, by frame name.
-    In memory only: the integration's hourly info poll refills it."""
+    In memory only: the integration's hourly info poll refills it.
+    page_changed: when the page last deleted, hid or showed photos (ISO, UTC),
+    so the integration knows to count them again."""
 
     by_frame: dict[str, bool] = field(default_factory=dict)
+    page_changed: str | None = None
 
 
 UNFRAMEO: web.AppKey[Unframeo] = web.AppKey("unframeo", Unframeo)
@@ -218,6 +222,7 @@ async def status(request: web.Request) -> web.Response:
             "version": settings["version"],
             **config,
             "busy": unframeo.busy,
+            "photos_changed": request.app[MANAGE].page_changed,
         }
     )
 
@@ -414,13 +419,19 @@ async def _manage(
     ids = _ids(body)
     frame = _string(body, "frame", required=False)
     name = _frame_name(request.app[UNFRAMEO], frame)
-    cache = request.app[MANAGE].by_frame
+    manage = request.app[MANAGE]
+    cache = manage.by_frame
     try:
         await run(ids, frame)
     except UnframeoError as err:
         if err.code == "missing_permission" and name:
             cache[name] = False
         raise
+    finally:
+        # The integration lists after its own changes. A failed batch may
+        # still have changed some photos.
+        if request["ingress"]:
+            manage.page_changed = datetime.now(UTC).isoformat()
     if name:
         cache[name] = True
     return web.json_response({"requested": len(ids), "frame": name})

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3
+
+- The photo count sensor now updates within about a minute of deleting,
+  hiding or showing photos in the app's photo table. Before, it could stay
+  wrong for up to 6 hours. Both the app and the integration need 0.3.3.
+
 ## 0.3.2
 
 - The "may manage photos" sensor keeps its last answer, also across restarts,

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import FrameState, InfoCoordinator
+from .coordinator import FrameState, InfoCoordinator, UnframeoConfigEntry
 
 
 class FrameEntity(CoordinatorEntity[InfoCoordinator]):
@@ -26,3 +28,16 @@ class FrameEntity(CoordinatorEntity[InfoCoordinator]):
     @property
     def frame_state(self) -> FrameState:
         return (self.coordinator.data or {}).get(self.frame_name, FrameState())
+
+
+def mailbox_device(coordinator: Any, entry: UnframeoConfigEntry) -> DeviceInfo:
+    """A mailbox has its own device, linked to its frame's. It cannot share
+    the frame's: a device belongs to one subentry, and moving the frame's
+    device to the mailbox would remove the frame's own entities."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"mailbox_{coordinator.subentry.subentry_id}")},
+        name=coordinator.subentry.title,
+        manufacturer="Frameo",
+        model="Mailbox",
+        via_device=(DOMAIN, coordinator.peer_id),
+    )

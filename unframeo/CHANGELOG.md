@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0b0 (beta)
+
+- Pictures by email: add a mailbox to the integration, and pictures emailed
+  as attachments from allowed, verified senders go to a frame. See the
+  README. Beta: tested against a pretend mail server only.
+- `unframeo.delete_sent` has a `source` field. By default it deletes only
+  photos sent by actions and automations, never those that came by email.
+- The app itself is unchanged.
+
 ## 0.3.2
 
 - The "may manage photos" sensor keeps its last answer, also across restarts,

@@ -18,7 +18,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import StatusCoordinator, UnframeoConfigEntry
-from .entity import FrameEntity
+from .entity import FrameEntity, mailbox_device
+from .mailbox_coordinator import MailboxCoordinator
 from .platform import async_track_frames
 
 
@@ -37,6 +38,10 @@ async def async_setup_entry(
             MayManageSensor(status, frame),
         ],
     )
+    for subentry_id, mailbox in entry.runtime_data.mailboxes.items():
+        async_add_entities(
+            [MailboxReachableSensor(mailbox, entry)], config_subentry_id=subentry_id
+        )
 
 
 class ReachableSensor(FrameEntity, BinarySensorEntity):
@@ -105,3 +110,28 @@ class MayManageSensor(
         value = frame.get("may_manage") if frame else None
         if isinstance(value, bool):
             self._attr_is_on = value
+
+
+class MailboxReachableSensor(CoordinatorEntity[MailboxCoordinator], BinarySensorEntity):
+    """Whether the last check of this mailbox logged in and searched. Unknown
+    before the first check (it waits while the app cannot be reached)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "mailbox_reachable"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self, coordinator: MailboxCoordinator, entry: UnframeoConfigEntry
+    ) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.subentry.subentry_id}_mailbox_reachable"
+        self._attr_device_info = mailbox_device(coordinator, entry)
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.reachable

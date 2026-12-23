@@ -39,6 +39,7 @@ from .const import (
     ATTR_OLDER_THAN,
     ATTR_REPLACE,
     ATTR_SLOT,
+    ATTR_SOURCE,
     ATTR_URL,
     DOMAIN,
     MIN_DELETE_VERSION,
@@ -49,6 +50,8 @@ from .const import (
     SERVICE_LIST_PHOTOS,
     SERVICE_SEND,
     SERVICE_SHOW,
+    SOURCE_AUTOMATION,
+    SOURCES_FILTER,
 )
 from .coordinator import UNREACHABLE_CODES, UnframeoConfigEntry
 from .slots import NOT_STORED_CODES, app_too_old, chooses_ids
@@ -122,6 +125,7 @@ DELETE_SENT_SCHEMA = vol.Schema(
         vol.Optional(ATTR_SLOT): vol.All(
             cv.string, vol.Match(SLOT, msg="slot must be 1-64 of A-Z a-z 0-9 _ . -")
         ),
+        vol.Optional(ATTR_SOURCE, default=SOURCE_AUTOMATION): vol.In(SOURCES_FILTER),
     }
 )
 
@@ -373,12 +377,45 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
         ext = mimetypes.guess_extension(content_type) or ".jpg"
         filename = f"snapshot{ext}"
 
+    try:
+        return await async_send_photo(
+            hass,
+            entry,
+            frame,
+            data,
+            filename=filename,
+            content_type=content_type,
+            taken=taken,
+            caption=call.data.get(ATTR_CAPTION),
+            fit=call.data[ATTR_FIT],
+            slot=call.data.get(ATTR_REPLACE),
+        )
+    except UnframeoApiError as err:
+        raise HomeAssistantError(str(err)) from err
+
+
+async def async_send_photo(
+    hass: HomeAssistant,
+    entry: UnframeoConfigEntry,
+    frame: str | None,
+    data: bytes,
+    *,
+    filename: str,
+    content_type: str,
+    taken: int | None = None,
+    caption: str | None = None,
+    fit: bool = False,
+    slot: str | None = None,
+    source: str = SOURCE_AUTOMATION,
+) -> dict[str, Any]:
+    """Send one photo and do the bookkeeping: frame state, sent history,
+    replace slot, photo count. Used by unframeo.send and by email. Raises
+    UnframeoApiError with the app's code."""
     coordinator = entry.runtime_data.info
     status = entry.runtime_data.status
     slots = entry.runtime_data.slots
     target = frame or (status.data or {}).get("default_frame")
     version = (status.data or {}).get("version")
-    slot = call.data.get(ATTR_REPLACE)
     # A replace send files the photo under an id chosen and stored first, so a
     # lost answer still leaves an id to delete (PLAN.md 17.2).
     chosen: int | None = None
@@ -392,8 +429,8 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
             filename=filename,
             content_type=content_type,
             taken_ms=taken,
-            caption=call.data.get(ATTR_CAPTION),
-            fit=call.data[ATTR_FIT],
+            caption=caption,
+            fit=fit,
             frame=frame,
             photo_id=chosen,
         )
@@ -405,10 +442,12 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
             await slots.async_failed(
                 known["peer_id"], slot, chosen, known["name"], stored=stored
             )
-        if isinstance(err, UnframeoApiError):
-            if target and err.code in UNREACHABLE_CODES:
-                coordinator.record_send(target, ok=False, when=dt_util.utcnow())
-            raise HomeAssistantError(str(err)) from err
+        if (
+            isinstance(err, UnframeoApiError)
+            and target
+            and err.code in UNREACHABLE_CODES
+        ):
+            coordinator.record_send(target, ok=False, when=dt_util.utcnow())
         raise
     sent_to = result.get("frame") or target or ""
     photo_id = result["id"]
@@ -426,15 +465,17 @@ async def _async_send(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse
         "frame": _device_for(hass, entry, peer_id),
     }
     if peer_id:
-        await entry.runtime_data.history.async_record(peer_id, photo_id, now, slot)
-    if ATTR_REPLACE in call.data:
+        await entry.runtime_data.history.async_record(
+            peer_id, photo_id, now, slot, source=source
+        )
+    if slot:
         replaced = None
         if peer_id:
             outcome = await slots.async_replace(
                 entry.runtime_data.api,
                 peer_id=peer_id,
                 frame=sent_to,
-                slot=call.data[ATTR_REPLACE],
+                slot=slot,
                 new_id=photo_id,
                 app_version=version,
             )
@@ -532,6 +573,7 @@ async def _async_delete_sent(hass: HomeAssistant, call: ServiceCall) -> ServiceR
         peer_id,
         before=dt_util.utcnow() - older if older is not None else None,
         slot=call.data.get(ATTR_SLOT),
+        source=call.data[ATTR_SOURCE],
     )
     if not candidates:
         return {"deleted": 0, "already_gone": 0}

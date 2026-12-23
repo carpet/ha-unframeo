@@ -3,6 +3,9 @@
     "binary_sensor": {
       "reachable": {
         "default": "mdi:image-frame"
+      },
+      "mailbox_reachable": {
+        "default": "mdi:email-check"
       }
     },
     "sensor": {
@@ -14,6 +17,9 @@
         "state": {
           "relay": "mdi:cloud-outline"
         }
+      },
+      "last_email": {
+        "default": "mdi:email-arrow-right"
       }
     }
   },

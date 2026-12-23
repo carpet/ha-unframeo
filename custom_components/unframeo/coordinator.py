@@ -3,7 +3,7 @@ each frame's photo count every 6 hours."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import logging
 from typing import Any
@@ -64,6 +64,8 @@ class UnframeoData:
     photos: PhotosCoordinator
     slots: Slots
     history: SentHistory
+    # MailboxCoordinator per mailbox subentry id (PLAN.md 20).
+    mailboxes: dict[str, Any] = field(default_factory=dict)
 
 
 type UnframeoConfigEntry = ConfigEntry[UnframeoData]

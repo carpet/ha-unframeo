@@ -82,3 +82,12 @@ delete_sent:
       example: doorbell
       selector:
         text:
+    source:
+      default: automation
+      selector:
+        select:
+          translation_key: source
+          options:
+            - automation
+            - email
+            - all

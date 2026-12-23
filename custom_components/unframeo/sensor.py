@@ -19,7 +19,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import PhotoCount, PhotosCoordinator, UnframeoConfigEntry
-from .entity import FrameEntity
+from .entity import FrameEntity, mailbox_device
+from .mailbox_coordinator import MailboxCoordinator
 from .platform import async_track_frames
 
 
@@ -39,6 +40,10 @@ async def async_setup_entry(
             PhotoCountSensor(photos, frame),
         ],
     )
+    for subentry_id, mailbox in entry.runtime_data.mailboxes.items():
+        async_add_entities(
+            [LastEmailSensor(mailbox, entry)], config_subentry_id=subentry_id
+        )
 
 
 class LastSentSensor(FrameEntity, RestoreSensor):
@@ -125,3 +130,51 @@ class PhotoCountSensor(CoordinatorEntity[PhotosCoordinator], SensorEntity):
         if count is None:
             return {}
         return {**count.by_kind, "visible": count.visible, "hidden": count.hidden}
+
+
+class LastEmailSensor(CoordinatorEntity[MailboxCoordinator], RestoreSensor):
+    """When this mailbox last sent an email's pictures, with how many were
+    sent and refused. No sender or subject: those are in the unframeo_email
+    event (PLAN.md 20.9, 8). Kept across restarts."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "last_email"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _restored: datetime | None = None
+    _restored_counts: dict[str, int] | None = None
+
+    def __init__(
+        self, coordinator: MailboxCoordinator, entry: UnframeoConfigEntry
+    ) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.subentry.subentry_id}_last_email"
+        self._attr_device_info = mailbox_device(coordinator, entry)
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        if last is not None and isinstance(last.native_value, datetime):
+            self._restored = last.native_value
+        if (state := await self.async_get_last_state()) is not None:
+            counts = {
+                k: v
+                for k in ("sent", "refused")
+                if isinstance(v := state.attributes.get(k), int)
+            }
+            self._restored_counts = counts or None
+
+    @property
+    def native_value(self) -> datetime | None:
+        data = self.coordinator.data
+        return (data.last_email if data else None) or self._restored
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.coordinator.data
+        if data and data.last_email:
+            return {"sent": data.sent, "refused": data.refused}
+        return self._restored_counts or {}

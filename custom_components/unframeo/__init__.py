@@ -15,7 +15,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .api import UnframeoApi
-from .const import CONF_TOKEN, CONF_URL, DOMAIN
+from .const import CONF_TOKEN, CONF_URL, DOMAIN, SUBENTRY_MAILBOX
 from .coordinator import (
     InfoCoordinator,
     PhotosCoordinator,
@@ -25,6 +25,7 @@ from .coordinator import (
     orphan_issue_id,
 )
 from .history import SentHistory
+from .mailbox_coordinator import MailboxCoordinator, MailboxStore, login_issue_id
 from .services import async_setup_services
 from .slots import Slots
 
@@ -49,6 +50,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
     await history.async_load()
     slots = Slots(hass, entry.entry_id, on_deleted=history.async_forget)
     await slots.async_load()
+    mailboxes = {
+        sid: MailboxCoordinator(hass, entry, sub)
+        for sid, sub in entry.subentries.items()
+        if sub.subentry_type == SUBENTRY_MAILBOX
+    }
+    for mailbox in mailboxes.values():
+        await mailbox.store.async_load()
     entry.runtime_data = UnframeoData(
         api=api,
         status=status,
@@ -56,14 +64,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) -> 
         photos=photos,
         slots=slots,
         history=history,
+        mailboxes=mailboxes,
     )
 
     # Asking each frame can take a minute or more if one is off, so these run
     # in the background rather than holding up Home Assistant's start. The
-    # photo count goes second: the app runs one command at a time.
+    # photo count goes second and the mailboxes last: the app runs one
+    # command at a time.
     async def first_polls() -> None:
         await info.async_refresh()
         await photos.async_refresh()
+        for mailbox in mailboxes.values():
+            await mailbox.async_refresh()
 
     entry.async_create_background_task(hass, first_polls(), f"{DOMAIN} first polls")
 
@@ -126,6 +138,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: UnframeoConfigEntry) ->
     await slots.async_load()
     slots.clear_all_issues()
     await slots.async_remove()
+    for sid, sub in entry.subentries.items():
+        if sub.subentry_type == SUBENTRY_MAILBOX:
+            ir.async_delete_issue(hass, DOMAIN, login_issue_id(sid))
+            await MailboxStore(hass, entry.entry_id, sid).async_remove()
 
 
 async def _async_options_updated(
@@ -146,7 +162,12 @@ def _remove_forgotten_frames(hass: HomeAssistant, entry: UnframeoConfigEntry) ->
         hass.async_create_task(history.async_save())
     devices = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
-        peers = {i for d, i in device.identifiers if d == DOMAIN}
+        # Mailbox devices go with their subentry, not with a frame.
+        peers = {
+            i
+            for d, i in device.identifiers
+            if d == DOMAIN and not i.startswith("mailbox_")
+        }
         if peers and not peers & paired:
             devices.async_update_device(
                 device.id, remove_config_entry_id=entry.entry_id

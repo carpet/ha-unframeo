@@ -223,6 +223,7 @@ noticed at the next `delete_sent`, as already gone).
 | `frame` | Required when more than one frame is paired. |
 | `older_than` | Only photos sent longer ago than this, for example `{"days": 2}` or `"48:00:00"`. |
 | `slot` | Only photos sent with this `replace` name. |
+| `source` | `automation` (default): photos sent by actions and automations. `email`: photos that came by email. `all`: both. So clearing out old snapshots never removes photos the family emailed unless you ask. |
 
 The frame is listed first, so photos already deleted on the frame are not
 asked for again. Needs the frame's permission to manage photos, which
@@ -240,6 +241,84 @@ actions:
     data:
       older_than:
         days: 7
+```
+
+## Pictures by email (beta)
+
+People on an allowed list email pictures as attachments to a mailbox, and
+the integration sends them to a frame. Beta in 0.4.0b0: tested against a
+pretend mail server, not yet against every provider.
+
+**Use a mailbox for nothing else.** New emails are found as unread ones, so
+an email opened first in a mail app or webmail is skipped.
+
+Add one under the integration: **Settings > Devices & services > Frameo >
+Add mailbox**. Each mailbox sends to one frame; add more for more frames.
+
+| Setting | Notes |
+|---|---|
+| IMAP server, port | TLS only (port 993 normally), certificate checked. |
+| Username, password | An app password where the provider has them. Some providers may require their own sign-in instead, which is not supported yet. |
+| Folder | Where to look for new emails (`INBOX`). |
+| Frame | Where the pictures go. |
+| Allowed senders | Only emails from these addresses are sent. |
+| Trusted server name | See below. Filled in from the newest email when you add the mailbox. |
+| Trust the mailbox's own filtering | Off. Skips the check below; only for providers that write no `Authentication-Results` header. |
+| Caption from the subject | On: each picture is captioned with the subject, without `Re:`/`Fwd:`, at most 100 characters. |
+| Move done emails to | Empty: done emails are only marked read. |
+| Check interval | Minutes between checks (5). |
+| Daily cap | The most pictures sent in 24 hours (50). Over it the rest wait for the next day. |
+
+**Who may send.** From is easy to forge, so an allowed address is not
+enough. Your provider records its own check of each email in an
+`Authentication-Results` header that starts with its server's name (for
+example `mx.google.com`). Only that server's headers count, and the newest
+must show DMARC passing for the sender's domain, or DKIM signed by that
+domain. Emails passed on by a forwarder often fail this and are refused. To
+find the name, open an email's original source (Show original, View source)
+and look at the first `Authentication-Results` line.
+
+**What is sent.** Attachments whose contents are JPEG, PNG, GIF, WebP or
+HEIC pictures (pictures inside the email's text, such as signature logos,
+are ignored). At most 25 MB a picture and 20 an email; an email over 40 MB
+is refused without being downloaded. Whether the frame shows HEIC is not yet
+checked.
+
+**What happens.** Each picture is sent like `unframeo.send` and kept in the
+sent history with source `email`. When all its pictures are sent or refused,
+the email is marked read (and moved, if set). No picture is sent twice, also
+across restarts. If the frame or the app cannot take a picture, the email
+waits for the next check; after 24 hours of the frame being unreachable it
+is given up. Refused emails (sender not allowed or not verified, too big)
+stay unread and are logged once. Nobody gets a reply.
+
+Each mailbox has a device with two entities:
+
+| Entity | What it shows |
+|---|---|
+| `sensor.<mailbox>_last_email` | When the last email's pictures were sent; attributes `sent` and `refused` (counts) |
+| `binary_sensor.<mailbox>_mailbox_reachable` | Diagnostic: whether the last check logged in |
+
+A refused login raises a repair issue; fix it with **Reconfigure** on the
+mailbox.
+
+Each email handled fires an `unframeo_email` event with `mailbox`, `frame`
+(device id), `sender`, `subject`, `sent` (photo ids) and `refused` (a list
+of `{filename, reason}`; reasons `not_allowed`, `not_authenticated`,
+`bad_sender`, `too_big`, `too_many`, `not_a_picture`, `send_failed`,
+`frame_unreachable`). Home Assistant keeps events in its history, so the
+sender's address and the subject are kept there too. To be told:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: unframeo_email
+actions:
+  - action: notify.notify
+    data:
+      message: >
+        {{ trigger.event.data.sent | count }} pictures from
+        {{ trigger.event.data.sender }} sent to the frame
 ```
 
 ## Photo table
@@ -268,6 +347,10 @@ the old client on the frame.
 - Backups of the app contain the pairing identity: anyone with one can send
   photos to the frame. Encrypt your backups.
 - Diagnostics contain counts only.
+- A mailbox's password is kept in Home Assistant's configuration, like any
+  integration's, and so in its backups. Use an app password for a mailbox
+  used for nothing else, so it can be revoked on its own. Diagnostics leave
+  out the server, username, password and addresses.
 - The photo table shows previews of every photo on the frame, including those
   other people sent, to anyone who can open the app's page (administrators).
 - `GET /api/instance` answers without a token, with only the app's instance

@@ -93,7 +93,8 @@ class FakeApp:
     info: dict[str, Any] = field(default_factory=lambda: dict(INFO_LOCAL))
     # Queued responses for the next calls; empty means success.
     info_errors: list[web.Response] = field(default_factory=list)
-    send_errors: list[web.Response] = field(default_factory=list)
+    # None in the queue lets that send succeed.
+    send_errors: list[web.Response | None] = field(default_factory=list)
     uploads: list[Upload] = field(default_factory=list)
     # Each send returns PHOTO_ID, PHOTO_ID + 1, ... in order.
     sent_count: int = 0
@@ -166,8 +167,8 @@ class FakeApp:
         self.events.append("send")
         if self.send_gate is not None:
             await self.send_gate.wait()
-        if self.send_errors:
-            return self.send_errors.pop(0)
+        if self.send_errors and (queued := self.send_errors.pop(0)) is not None:
+            return queued
         # A chosen id is used as given, as unframeo's -id does.
         photo_id = int(fields["id"]) if "id" in fields else PHOTO_ID + self.sent_count
         self.sent_count += 1

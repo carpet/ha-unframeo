@@ -1,4 +1,4 @@
-"""Diagnostics: counts only, no token, address or peer ids."""
+"""Diagnostics: counts only, no token, address, peer ids or mailbox login."""
 
 from __future__ import annotations
 
@@ -6,7 +6,13 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_INFO_INTERVAL, DEFAULT_INFO_INTERVAL
+from .const import (
+    CONF_INFO_INTERVAL,
+    CONF_SENDERS,
+    CONF_TRUST_MAILBOX,
+    CONF_TRUSTED_SERVER,
+    DEFAULT_INFO_INTERVAL,
+)
 from .coordinator import UnframeoConfigEntry
 
 
@@ -28,4 +34,14 @@ async def async_get_config_entry_diagnostics(
         "info_interval_minutes": entry.options.get(
             CONF_INFO_INTERVAL, DEFAULT_INFO_INTERVAL
         ),
+        # No server, username, password or addresses.
+        "mailboxes": [
+            {
+                "trusted_server": m.subentry.data[CONF_TRUSTED_SERVER],
+                "trust_mailbox": m.subentry.data[CONF_TRUST_MAILBOX],
+                "allowed_senders": len(m.subentry.data[CONF_SENDERS]),
+                "reachable": m.reachable,
+            }
+            for m in data.mailboxes.values()
+        ],
     }

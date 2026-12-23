@@ -14,15 +14,16 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
+from .const import DOMAIN, SOURCE_ALL, SOURCE_AUTOMATION
 
 STORAGE_VERSION = 1
 MAX_SENT = 500
 
 
 class SentHistory:
-    """Stored as {peer_id: [{"id": int, "sent": iso, "slot": str | None}]},
-    oldest first."""
+    """Stored as {peer_id: [{"id": int, "sent": iso, "slot": str | None,
+    "source": "automation" | "email"}]}, oldest first. Entries written before
+    0.4.0 have no source and count as automation."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._store: Store[dict[str, Any]] = Store(
@@ -34,10 +35,18 @@ class SentHistory:
         self._data = await self._store.async_load() or {}
 
     async def async_record(
-        self, peer_id: str, photo_id: int, when: datetime, slot: str | None
+        self,
+        peer_id: str,
+        photo_id: int,
+        when: datetime,
+        slot: str | None,
+        *,
+        source: str = SOURCE_AUTOMATION,
     ) -> None:
         items = self._data.setdefault(peer_id, [])
-        items.append({"id": photo_id, "sent": when.isoformat(), "slot": slot})
+        items.append(
+            {"id": photo_id, "sent": when.isoformat(), "slot": slot, "source": source}
+        )
         del items[:-MAX_SENT]
         await self._store.async_save(self._data)
 
@@ -47,13 +56,16 @@ class SentHistory:
         *,
         before: datetime | None = None,
         slot: str | None = None,
+        source: str = SOURCE_AUTOMATION,
     ) -> list[int]:
-        """Ids sent before `before` (if given) and to `slot` (if given)."""
+        """Ids sent before `before` (if given), to `slot` (if given), from
+        `source` (automation, email or all)."""
         return [
             item["id"]
             for item in self._data.get(peer_id, [])
             if (before is None or datetime.fromisoformat(item["sent"]) < before)
             and (slot is None or item["slot"] == slot)
+            and source in (SOURCE_ALL, item.get("source", SOURCE_AUTOMATION))
         ]
 
     async def async_forget(self, peer_id: str, ids: Iterable[int]) -> None:

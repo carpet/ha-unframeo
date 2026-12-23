@@ -44,6 +44,9 @@
       },
       "may_manage_photos": {
         "name": "May manage photos"
+      },
+      "mailbox_reachable": {
+        "name": "Mailbox reachable"
       }
     },
     "sensor": {
@@ -60,6 +63,9 @@
       "photos": {
         "name": "Photos",
         "unit_of_measurement": "photos"
+      },
+      "last_email": {
+        "name": "Last email"
       }
     }
   },
@@ -152,7 +158,7 @@
     },
     "delete_sent": {
       "name": "Delete photos Home Assistant sent",
-      "description": "Deletes the photos Home Assistant sent to a frame (it remembers the last 500 per frame), never those from other people. Final. Skips photos already gone from the frame. Needs the frame's permission to manage photos.",
+      "description": "Deletes the photos Home Assistant sent to a frame (it remembers the last 500 per frame), never those from other people. Photos that came by email are only deleted when Source says so. Final. Skips photos already gone from the frame. Needs the frame's permission to manage photos.",
       "fields": {
         "frame": {
           "name": "Frame",
@@ -165,6 +171,10 @@
         "slot": {
           "name": "Slot",
           "description": "Only photos sent with this replace name."
+        },
+        "source": {
+          "name": "Source",
+          "description": "Which photos: those sent by actions and automations (default), those sent by email, or all."
         }
       }
     }
@@ -198,6 +208,116 @@
             "description": "The unframeo app refused this entry's token, so it cannot send or delete photos. If the app was reinstalled, remove this entry: that deletes its devices and entities. Then add the integration again from the discovered app, pair the frame again, and remove the old Home Assistant client on the frame."
           }
         }
+      }
+    },
+    "mailbox_login": {
+      "title": "The mailbox {mailbox} refused the login",
+      "description": "Pictures emailed to {mailbox} are not reaching the frame. Open the Frameo integration, find the mailbox under it, choose Reconfigure and enter the password again (or a new app password)."
+    }
+  },
+  "config_subentries": {
+    "mailbox": {
+      "entry_type": "Mailbox",
+      "initiate_flow": {
+        "user": "Add mailbox"
+      },
+      "step": {
+        "user": {
+          "title": "Add a mailbox for pictures",
+          "description": "Pictures emailed as attachments from an allowed sender go to the frame. Use a mailbox for nothing else: emails opened first in a mail app or webmail are skipped.",
+          "data": {
+            "server": "IMAP server",
+            "port": "Port",
+            "username": "Username",
+            "password": "Password",
+            "folder": "Folder",
+            "frame": "Frame",
+            "allowed_senders": "Allowed senders",
+            "caption_from_subject": "Caption from the subject",
+            "move_to": "Move done emails to",
+            "check_interval": "Check interval",
+            "daily_cap": "Daily cap"
+          },
+          "data_description": {
+            "server": "The mailbox's IMAP server, such as imap.gmail.com. TLS is always used.",
+            "port": "Usually 993.",
+            "username": "Usually the email address.",
+            "password": "An app password where the provider has them.",
+            "folder": "The folder to look in for new emails.",
+            "frame": "The frame the pictures go to.",
+            "allowed_senders": "Only emails from these addresses are sent to the frame, one address each.",
+            "caption_from_subject": "Show the email's subject with each picture, without Re: and Fwd: and cut to 100 characters.",
+            "move_to": "Move each email here once its pictures are sent. Empty: only mark it read.",
+            "check_interval": "Minutes between checks of the mailbox.",
+            "daily_cap": "The most pictures sent in 24 hours. Over it the rest wait."
+          }
+        },
+        "senders": {
+          "title": "Check who sent each email",
+          "description": "From is easy to forge, so the mailbox provider's own check must pass too. Found in the newest email: {detected}. Correct it if that email did not come through your provider.",
+          "data": {
+            "trusted_server": "Trusted server name",
+            "trust_mailbox": "Trust the mailbox's own filtering"
+          },
+          "data_description": {
+            "trusted_server": "The name your mailbox provider writes at the start of the Authentication-Results header. Only that server's verdict counts.",
+            "trust_mailbox": "Send emails from allowed addresses even without the provider's verdict. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
+          }
+        },
+        "reconfigure": {
+          "title": "Change the mailbox",
+          "description": "Leave the password empty to keep the current one.",
+          "data": {
+            "server": "IMAP server",
+            "port": "Port",
+            "username": "Username",
+            "password": "Password",
+            "folder": "Folder",
+            "frame": "Frame",
+            "allowed_senders": "Allowed senders",
+            "caption_from_subject": "Caption from the subject",
+            "move_to": "Move done emails to",
+            "check_interval": "Check interval",
+            "daily_cap": "Daily cap",
+            "trusted_server": "Trusted server name",
+            "trust_mailbox": "Trust the mailbox's own filtering"
+          },
+          "data_description": {
+            "server": "The mailbox's IMAP server, such as imap.gmail.com. TLS is always used.",
+            "port": "Usually 993.",
+            "username": "Usually the email address.",
+            "password": "Leave empty to keep the current one.",
+            "folder": "The folder to look in for new emails.",
+            "frame": "The frame the pictures go to.",
+            "allowed_senders": "Only emails from these addresses are sent to the frame, one address each.",
+            "caption_from_subject": "Show the email's subject with each picture, without Re: and Fwd: and cut to 100 characters.",
+            "move_to": "Move each email here once its pictures are sent. Empty: only mark it read.",
+            "check_interval": "Minutes between checks of the mailbox.",
+            "daily_cap": "The most pictures sent in 24 hours. Over it the rest wait.",
+            "trusted_server": "The name your mailbox provider writes at the start of the Authentication-Results header. Only that server's verdict counts.",
+            "trust_mailbox": "Send emails from allowed addresses even without the provider's verdict. Only for providers that write no Authentication-Results header: anyone can put an allowed address in From."
+          }
+        }
+      },
+      "error": {
+        "invalid_auth": "The server refused the username or password.",
+        "cannot_connect": "Cannot reach the IMAP server over TLS.",
+        "bad_folder": "The mailbox has no such folder.",
+        "bad_senders": "Each allowed sender must be one email address.",
+        "trusted_server_required": "Give the trusted server name, or trust the mailbox's own filtering."
+      },
+      "abort": {
+        "not_loaded": "Set up the unframeo app first.",
+        "already_configured": "This mailbox is already added."
+      }
+    }
+  },
+  "selector": {
+    "source": {
+      "options": {
+        "automation": "Actions and automations",
+        "email": "Email",
+        "all": "All"
       }
     }
   }

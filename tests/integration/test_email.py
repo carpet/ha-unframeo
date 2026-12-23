@@ -1097,3 +1097,40 @@ async def test_reconfigure_refuses_a_result_as_server_name(
         {**mailbox_data(imap), "password": "", "trusted_server": "spf=pass"},
     )
     assert result["errors"] == {"base": "bad_trusted_server"}
+
+
+def _mailbox_device(hass: HomeAssistant, entry: MockConfigEntry) -> dr.DeviceEntry:
+    subentry_id = next(iter(entry.subentries))
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"mailbox_{subentry_id}"), entry.entry_id
+    )
+    assert device
+    return device
+
+
+async def test_the_mailbox_device_link_is_not_deprecated(
+    hass: HomeAssistant,
+    app: FakeApp,
+    imap: FakeImap,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """via_device stops working in Home Assistant 2027.8.0. On a first setup
+    the frame's device does not exist yet when the mailbox links to it."""
+    entry = await _setup(hass, app, imap)
+    assert _mailbox_device(hass, entry).via_device_id == _device_id(hass, entry)
+    assert "via_device" not in caplog.text
+
+
+async def test_a_mailbox_for_an_unpaired_frame_has_no_link(
+    hass: HomeAssistant,
+    app: FakeApp,
+    imap: FakeImap,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its frame's device is not brought back for the link."""
+    entry = await _setup(hass, app, imap, frame="gone")
+    assert _mailbox_device(hass, entry).via_device_id is None
+    assert not dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "gone"), entry.entry_id
+    )
+    assert "via_device" not in caplog.text

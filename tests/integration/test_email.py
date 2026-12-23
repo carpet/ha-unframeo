@@ -1118,7 +1118,7 @@ async def test_the_mailbox_device_link_is_not_deprecated(
     the frame's device does not exist yet when the mailbox links to it."""
     entry = await _setup(hass, app, imap)
     assert _mailbox_device(hass, entry).via_device_id == _device_id(hass, entry)
-    assert "via_device" not in caplog.text
+    assert "Detected that custom integration" not in caplog.text
 
 
 async def test_a_mailbox_for_an_unpaired_frame_has_no_link(
@@ -1133,4 +1133,4 @@ async def test_a_mailbox_for_an_unpaired_frame_has_no_link(
     assert not dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, "gone"), entry.entry_id
     )
-    assert "via_device" not in caplog.text
+    assert "Detected that custom integration" not in caplog.text

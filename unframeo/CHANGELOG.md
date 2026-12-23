@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0b3 (beta)
+
+- Includes 0.3.4: actions that name a frame no longer log Home Assistant
+  2026.12's warning about `DeviceEntry.config_entries`.
+
 ## 0.4.0b2 (beta)
 
 - Security: pictures by email now need a DKIM signature by the sender's
@@ -27,6 +32,11 @@
   README. Beta: tested against a pretend mail server only.
 - `unframeo.delete_sent` has a `source` field. By default it deletes only
   photos sent by actions and automations, never those that came by email.
+
+## 0.3.4
+
+- Actions that name a frame no longer log Home Assistant 2026.12's warning
+  about `DeviceEntry.config_entries`, which stops working in 2027.10.
 - The app itself is unchanged.
 
 ## 0.3.3

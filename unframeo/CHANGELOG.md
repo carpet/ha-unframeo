@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5
+
+- Clearer README: pairing and manual setup in the install steps, how the
+  default frame is chosen, and which app version each feature needs.
+- The app and the integration are otherwise unchanged.
+
 ## 0.3.4
 
 - Actions that name a frame no longer log Home Assistant 2026.12's warning

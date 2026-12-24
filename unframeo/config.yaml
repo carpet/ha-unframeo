@@ -1,5 +1,5 @@
 name: Frameo (unframeo)
-version: "0.3.4"
+version: "0.3.5"
 slug: unframeo
 description: Send photos to a Frameo frame from Home Assistant, using unframeo
 url: https://github.com/carpet/ha-unframeo

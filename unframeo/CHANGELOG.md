@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0b4 (beta)
+
+- Clearer README: pairing and manual setup in the install steps, how the
+  default frame is chosen, which app version each feature needs, and the
+  pictures-by-email section split into shorter parts.
+- The app and the integration are otherwise unchanged.
+
+## 0.3.5
+
+- Clearer README: pairing and manual setup in the install steps, how the
+  default frame is chosen, and which app version each feature needs.
+- The app and the integration are otherwise unchanged.
+
 ## 0.4.0b3 (beta)
 
 - Includes 0.3.4: actions that name a frame no longer log Home Assistant

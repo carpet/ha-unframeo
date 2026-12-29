@@ -2,6 +2,7 @@
   "domain": "unframeo",
   "name": "Frameo (unframeo)",
   "after_dependencies": ["camera"],
+  "categories": ["productivity_information.documents_photos"],
   "codeowners": ["@carpet"],
   "config_flow": true,
   "documentation": "https://github.com/carpet/ha-unframeo",

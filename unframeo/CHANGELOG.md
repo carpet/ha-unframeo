@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0b5 (beta)
+
+- Fixed: the integration could fail to load after installing 0.4.0b3 or
+  0.4.0b4, because they no longer asked Home Assistant to install `dkimpy`,
+  which checks who signed each email.
+- The app itself is unchanged.
+
 ## 0.4.0b4 (beta)
 
 - Clearer README: pairing and manual setup in the install steps, how the

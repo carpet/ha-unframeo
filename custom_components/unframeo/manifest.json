@@ -2,11 +2,13 @@
   "domain": "unframeo",
   "name": "Frameo (unframeo)",
   "after_dependencies": ["camera"],
+  "categories": ["productivity_information.documents_photos"],
   "codeowners": ["@carpet"],
   "config_flow": true,
   "documentation": "https://github.com/carpet/ha-unframeo",
   "integration_type": "hub",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/carpet/ha-unframeo/issues",
+  "requirements": ["dkimpy==1.1.8"],
   "version": "0.4.0b4"
 }
